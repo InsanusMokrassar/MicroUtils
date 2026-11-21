@@ -2,6 +2,14 @@
 
 ## 0.33.1
 
+* `Versions`:
+  * `Serialization`: `1.12.0` -> `1.13.0`
+  * `Exposed`: `1.6.0` -> `1.6.1`
+  * `Dokka`: `2.2.0` -> `2.3.0`
+  * `KSP`: `2.3.11` -> `2.3.14`
+  * `Android Gradle Plugin`: `9.1.1` -> `9.3.1`
+  * `Gradle Versions`: `0.65.0` -> `0.67.0`
+
 ## 0.33.0
 
 * `Versions`:
