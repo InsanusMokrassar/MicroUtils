@@ -1,12 +1,12 @@
 [versions]
 
-kt = "2.4.21"
+kt = "2.5.0"
 kt-serialization = "1.13.0"
 kt-coroutines = "1.11.0"
 
-kotlinx-browser = "0.5.0"
+kotlinx-browser = "0.6.1"
 
-kslog = "2.1.0"
+kslog = "2.2.0"
 
 jb-compose = "1.12.2"
 jb-compose-material3 = "1.9.0"
@@ -19,7 +19,7 @@ sqlite = "3.54.1.0"
 korlibs = "5.4.0"
 uuid = "0.8.4"
 
-ktor = "3.6.1"
+ktor = "3.6.2"
 
 gh-release = "2.5.2"
 
@@ -33,7 +33,7 @@ kotlin-poet = "2.4.0"
 versions = "0.67.0"
 nmcp = "1.6.2"
 
-android-gradle = "9.3.1"
+android-gradle = "9.4.1"
 dexcount = "4.0.0"
 
 android-coreKtx = "1.19.1"
