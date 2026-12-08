@@ -41,9 +41,7 @@ open class ReadKeyValueFromKeyValuesRepo<Key, Value>(
         return original.keys(pagination, reversed)
     }
 
-    override suspend fun count(): Long {
-        return original.count()
-    }
+    override suspend fun count(): Long = original.keys(FirstPagePagination(1)).objectsNumber
 
     override suspend fun contains(key: Key): Boolean {
         return original.contains(key)

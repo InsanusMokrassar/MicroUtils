@@ -62,7 +62,7 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
     override suspend fun count(): Long = actionWrapper.wrap {
         originalRepo.count()
     }.getOrElse {
-        kvCache.count()
+        kvCache.getAll().values.sumOf { it.size.toLong() }
     }
 
     override suspend fun keys(

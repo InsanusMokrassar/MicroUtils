@@ -112,15 +112,14 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
         )
     }
 
-    override suspend fun count(): Long = doOrTakeAndActualize(
-        { count().takeIf { it != 0L }.optionalOrAbsentIfNull },
-        { count() },
-        { if (it != 0L) actualizeAll() }
-    )
+    override suspend fun count(): Long = locker.withReadAcquire {
+        // Per-key reads can populate only part of the cache.
+        parentRepo.count()
+    }
 
     override suspend fun count(k: Key): Long = doOrTakeAndActualize(
-        { count().takeIf { it != 0L }.optionalOrAbsentIfNull },
-        { count() },
+        { (get(k) ?.size ?.toLong() ?.takeIf { it != 0L }).optionalOrAbsentIfNull },
+        { count(k) },
         { if (it != 0L) actualizeKey(k) }
     )
 

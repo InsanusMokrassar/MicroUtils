@@ -1,6 +1,7 @@
 package dev.inmo.micro_utils.repos.common.tests
 
 import com.benasher44.uuid.uuid4
+import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.repos.CRUDRepo
 import dev.inmo.micro_utils.repos.create
 import dev.inmo.micro_utils.repos.deleteById
@@ -19,6 +20,109 @@ abstract class CommonCRUDRepoTests : CommonRepoTests<CRUDRepo<CommonCRUDRepoTest
         val id: String,
         val data: String
     )
+
+    @Test
+    fun getsObjectsByPagination() = runTest {
+        val repo = repoCreator()
+        val created = repo.create(listOf(New("first"), New("second")))
+
+        val firstPage = repo.getByPagination(Pagination(0, 1))
+        val secondPage = repo.getByPagination(Pagination(1, 1))
+
+        assertEquals(created.toSet(), setOf(firstPage.results.single(), secondPage.results.single()))
+        assertEquals(2L, secondPage.objectsNumber)
+    }
+
+    @Test
+    fun getsIdsByPagination() = runTest {
+        val repo = repoCreator()
+        val created = repo.create(listOf(New("first"), New("second")))
+
+        val firstPage = repo.getIdsByPagination(Pagination(0, 1))
+        val secondPage = repo.getIdsByPagination(Pagination(1, 1))
+
+        assertEquals(created.map { it.id }.toSet(), setOf(firstPage.results.single(), secondPage.results.single()))
+        assertEquals(2L, secondPage.objectsNumber)
+    }
+
+    @Test
+    fun getsObjectById() = runTest {
+        val repo = repoCreator()
+        val created = repo.create(listOf(New("first"))).single()
+
+        assertEquals(created, repo.getById(created.id))
+        assertNull(repo.getById("missing"))
+    }
+
+    @Test
+    fun checksWhetherIdExists() = runTest {
+        val repo = repoCreator()
+        val created = repo.create(listOf(New("first"))).single()
+
+        assertTrue(repo.contains(created.id))
+        assertFalse(repo.contains("missing"))
+    }
+
+    @Test
+    fun getsAllObjects() = runTest {
+        val repo = repoCreator()
+        val created = repo.create(listOf(New("first"), New("second")))
+
+        assertEquals(created.associateBy { it.id }, repo.getAll())
+    }
+
+    @Test
+    fun countsObjects() = runTest {
+        val repo = repoCreator()
+        assertEquals(0L, repo.count())
+
+        repo.create(listOf(New("first"), New("second")))
+
+        assertEquals(2L, repo.count())
+    }
+
+    @Test
+    fun createsObjects() = runTest {
+        val repo = repoCreator()
+
+        val created = repo.create(listOf(New("first"), New("second")))
+
+        assertEquals(listOf("first", "second"), created.map { it.data }.sorted())
+        created.forEach { assertEquals(it, repo.getById(it.id)) }
+    }
+
+    @Test
+    fun updatesObjectById() = runTest {
+        val repo = repoCreator()
+        val created = repo.create(listOf(New("first"))).single()
+        val expected = created.copy(data = "updated")
+
+        assertEquals(expected, repo.update(created.id, New("updated")))
+        assertEquals(expected, repo.getById(created.id))
+        assertNull(repo.update("missing", New("updated")))
+    }
+
+    @Test
+    fun updatesObjectsInBatch() = runTest {
+        val repo = repoCreator()
+        val (first, second) = repo.create(listOf(New("first"), New("second")))
+        val expected = listOf(first.copy(data = "updated first"), second.copy(data = "updated second"))
+
+        val updated = repo.update(listOf(first.id to New("updated first"), second.id to New("updated second")))
+
+        assertEquals(expected.sortedBy { it.id }, updated.sortedBy { it.id })
+        assertEquals(expected.associateBy { it.id }, repo.getAll())
+    }
+
+    @Test
+    fun deletesObjectsByIds() = runTest {
+        val repo = repoCreator()
+        val (first, second, third) = repo.create(listOf(New("first"), New("second"), New("third")))
+
+        repo.deleteById(listOf(first.id, second.id))
+
+        assertEquals(mapOf(third.id to third), repo.getAll())
+    }
 
     @Test
     fun creatingWorksProperly() = runTest(timeout = 120.seconds) {

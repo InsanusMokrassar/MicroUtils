@@ -11,6 +11,7 @@ import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.Table
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
 abstract class AbstractExposedReadKeyValuesRepo<Key, Value>(
@@ -47,13 +48,9 @@ abstract class AbstractExposedReadKeyValuesRepo<Key, Value>(
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<Key> = transaction(database) {
-        selectAll().selectPaginated(
-            pagination,
-            keyColumn,
-            reversed
-        ) {
-            it.asKey
-        }
+        select(keyColumn)
+            .withDistinct()
+            .selectPaginated(pagination, keyColumn, reversed) { it.asKey }
     }
 
     override suspend fun keys(
@@ -61,13 +58,10 @@ abstract class AbstractExposedReadKeyValuesRepo<Key, Value>(
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<Key> = transaction(database) {
-        selectAll().where { selectByValue(v) }.selectPaginated(
-            pagination,
-            keyColumn,
-            reversed
-        ) {
-            it.asKey
-        }
+        select(keyColumn)
+            .where { selectByValue(v) }
+            .withDistinct()
+            .selectPaginated(pagination, keyColumn, reversed) { it.asKey }
     }
 
     override suspend fun contains(k: Key): Boolean = transaction(database) {
