@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.33.2
+
+* `Repos`:
+  * `Common`:
+    * Make `ReadKeyValueFromKeyValuesRepo.count()` return the number of keys.
+    * Add shared tests for CRUD, key-value and key-values repository methods.
+  * `InMemory`:
+    * Count all key-value pairs in `MapKeyValuesRepo.count()`.
+    * Remove matching values in `MapKeyValuesRepo.clearWithValue()` and drop keys with no remaining values.
+  * `Cache`:
+    * Fix `FullReadKeyValuesCacheRepo.count(key)` to count values for the requested key.
+    * Get the total count from the backing repository in `FullReadKeyValuesCacheRepo` and count cached pairs in direct and fallback caches.
+  * `Exposed`:
+    * Paginate and count distinct keys in both `AbstractExposedReadKeyValuesRepo.keys` overloads using SQLite-compatible queries.
+* `Pagination`:
+  * `Exposed`:
+    * Add SQLite tests for `Query.paginate` covering limits, offsets, ordering and empty pages.
+* `Gradle`:
+  * Update the JetBrains Compose development Maven repository URL.
+
 ## 0.33.1
 
 * `Versions`:

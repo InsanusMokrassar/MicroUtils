@@ -17,5 +17,10 @@ kotlin {
                 api libs.jb.exposed.jdbc
             }
         }
+        jvmTest {
+            dependencies {
+                runtimeOnly libs.sqlite
+            }
+        }
     }
 }

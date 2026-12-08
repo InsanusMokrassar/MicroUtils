@@ -1,9 +1,11 @@
 package full
 
+import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.repos.KeyValuesRepo
 import dev.inmo.micro_utils.repos.common.tests.CommonKeyValuesRepoTests
 import dev.inmo.micro_utils.repos.exposed.initTable
 import dev.inmo.micro_utils.repos.exposed.onetomany.AbstractExposedKeyValuesRepo
+import kotlinx.coroutines.test.runTest
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.eq
@@ -12,6 +14,8 @@ import org.jetbrains.exposed.v1.jdbc.Database
 import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
 
 class ExposedKeyValuesRepoTests : CommonKeyValuesRepoTests() {
     override val testSequencesSize: Int = 100
@@ -49,4 +53,15 @@ class ExposedKeyValuesRepoTests : CommonKeyValuesRepoTests() {
     }
 
     override val repoCreator: suspend () -> KeyValuesRepo<String, String> = { Repo(database!!) }
+
+    @Test
+    fun paginatesDistinctKeysWhenMatchingValuesRepeat() = runTest {
+        val repo = repoCreator()
+        repo.set(mapOf("first" to listOf("match", "match"), "second" to listOf("match"), "third" to listOf("other")))
+
+        val page = repo.keys("match", Pagination(1, 1))
+
+        assertEquals(listOf("second"), page.results)
+        assertEquals(2L, page.objectsNumber)
+    }
 }

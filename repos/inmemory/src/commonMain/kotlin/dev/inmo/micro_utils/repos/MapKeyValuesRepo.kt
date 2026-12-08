@@ -82,7 +82,9 @@ class MapReadKeyValuesRepo<Key, Value>(
 
     override suspend fun count(k: Key): Long = locker.withReadAcquire { map[k] ?.size } ?.toLong() ?: 0L
 
-    override suspend fun count(): Long = locker.withReadAcquire { map.size }.toLong()
+    override suspend fun count(): Long = locker.withReadAcquire {
+        map.values.sumOf { it.size.toLong() }
+    }
 }
 
 /**
@@ -140,19 +142,23 @@ class MapWriteKeyValuesRepo<Key, Value>(
 
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
         if (toRemove.isEmpty()) return
+        removeValues { toRemove }
+    }
 
+    private suspend fun removeValues(valuesToRemove: () -> Map<Key, List<Value>>) {
         val removed = mutableListOf<Pair<Key, Value>>()
         val cleared = mutableListOf<Key>()
         locker.withWriteLock {
-            toRemove.keys.forEach { k ->
-                if (map[k]?.removeAll(toRemove[k] ?: return@forEach) == true) {
-                    toRemove[k]?.forEach { v ->
-                        removed.add(k to v)
+            valuesToRemove().forEach { (key, values) ->
+                val stored = map[key] ?: return@forEach
+                if (stored.removeAll(values)) {
+                    values.forEach { value ->
+                        removed.add(key to value)
                     }
                 }
-                if (map[k]?.isEmpty() == true) {
-                    map.remove(k)
-                    cleared.add(k)
+                if (stored.isEmpty()) {
+                    map.remove(key)
+                    cleared.add(key)
                 }
             }
         }
@@ -185,22 +191,11 @@ class MapWriteKeyValuesRepo<Key, Value>(
     }
 
     override suspend fun clearWithValue(v: Value) {
-        locker.withWriteLock {
-            map.filter { (_, values) ->
-                values.contains(v)
-            }.mapNotNull {
-                if (map.remove(it.key) != null) {
-                    it.toPair()
-                } else {
-                    null
-                }
-            }
-        }.forEach {
-            it.second.onEach { v ->
-                _onValueRemoved.emit(it.first to v)
-            }.also { _ ->
-                _onDataCleared.emit(it.first)
-            }
+        removeValues {
+            map.mapNotNull { (key, values) ->
+                val matchingValues = values.filter { it == v }
+                if (matchingValues.isEmpty()) null else key to matchingValues
+            }.toMap()
         }
     }
 }

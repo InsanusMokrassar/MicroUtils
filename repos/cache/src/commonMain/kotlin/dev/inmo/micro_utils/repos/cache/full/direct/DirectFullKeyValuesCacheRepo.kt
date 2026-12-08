@@ -62,7 +62,9 @@ open class DirectFullReadKeyValuesCacheRepo<Key,Value>(
         } ?: emptyPaginationResult()
     }
 
-    override suspend fun count(): Long = locker.withReadAcquire { kvCache.count() }
+    override suspend fun count(): Long = locker.withReadAcquire {
+        kvCache.getAll().values.sumOf { it.size.toLong() }
+    }
 
     override suspend fun count(k: Key): Long = locker.withReadAcquire { kvCache.get(k) ?.size } ?.toLong() ?: 0L
 
