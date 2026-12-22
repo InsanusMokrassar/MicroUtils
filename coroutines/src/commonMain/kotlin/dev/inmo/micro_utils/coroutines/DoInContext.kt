@@ -54,3 +54,16 @@ suspend inline fun <T> doInDefault(noinline block: suspend CoroutineScope.() -> 
     Default,
     block
 )
+
+/**
+ * Executes [block] with [NonCancellable], preventing cancellation of the calling coroutine from cancelling [block].
+ * Cancellation of the calling coroutine remains in effect after [block] completes.
+ *
+ * Exceptions from [block] propagate to the caller. Waiting for child coroutines launched directly in [block] can
+ * cause a [CancellationException] when returning to a cancelled caller; see [NonCancellable].
+ *
+ * @param T The return type of [block].
+ * @param block The suspending operation to execute without cancellation from the calling coroutine.
+ * @return The result of [block].
+ */
+suspend inline fun <T> doWithoutCancellation(noinline block: suspend CoroutineScope.() -> T) = doIn(NonCancellable, block)

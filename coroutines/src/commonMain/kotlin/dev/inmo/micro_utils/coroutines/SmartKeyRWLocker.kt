@@ -69,7 +69,9 @@ class SmartKeyRWLocker<T>(
             lockersWritingLocker.waitReleaseAll()
             globalRWLocker.acquireRead()
         } catch (e: CancellationException) {
-            globalWritingLocker.release()
+            doWithoutCancellation {
+                globalWritingLocker.release()
+            }
             throw e
         }
     }
@@ -89,11 +91,13 @@ class SmartKeyRWLocker<T>(
 
     suspend fun acquireRead(key: T) {
         globalRWLocker.acquireRead()
-        val locker = allocateLocker(key)
         try {
+            val locker = allocateLocker(key)
             locker.acquireRead()
         } catch (e: CancellationException) {
-            globalRWLocker.releaseRead()
+            doWithoutCancellation {
+                globalRWLocker.releaseRead()
+            }
             throw e
         }
     }
@@ -112,11 +116,15 @@ class SmartKeyRWLocker<T>(
                 val locker = allocateLocker(key)
                 locker.lockWrite()
             } catch (e: CancellationException) {
-                globalRWLocker.releaseRead()
+                doWithoutCancellation {
+                    globalRWLocker.releaseRead()
+                }
                 throw e
             }
         } catch (e: CancellationException) {
-            lockersWritingLocker.release()
+            doWithoutCancellation {
+                lockersWritingLocker.release()
+            }
             throw e
         }
     }
@@ -141,7 +149,9 @@ suspend inline fun <T, R> SmartKeyRWLocker<T>.withReadAcquire(action: () -> R): 
     try {
         return action()
     } finally {
-        releaseRead()
+        doWithoutCancellation {
+            releaseRead()
+        }
     }
 }
 
@@ -155,7 +165,9 @@ suspend inline fun <T, R> SmartKeyRWLocker<T>.withWriteLock(action: () -> R): R 
     try {
         return action()
     } finally {
-        unlockWrite()
+        doWithoutCancellation {
+            unlockWrite()
+        }
     }
 }
 
@@ -169,7 +181,9 @@ suspend inline fun <T, R> SmartKeyRWLocker<T>.withReadAcquire(key: T, action: ()
     try {
         return action()
     } finally {
-        releaseRead(key)
+        doWithoutCancellation {
+            releaseRead(key)
+        }
     }
 }
 
@@ -187,8 +201,10 @@ suspend inline fun <T, R> SmartKeyRWLocker<T>.withReadAcquires(keys: Iterable<T>
         }
         return action()
     } finally {
-        acquired.forEach {
-            releaseRead(it)
+        doWithoutCancellation {
+            acquired.forEach {
+                releaseRead(it)
+            }
         }
     }
 }
@@ -204,7 +220,9 @@ suspend inline fun <T, R> SmartKeyRWLocker<T>.withWriteLock(key: T, action: () -
     try {
         return action()
     } finally {
-        unlockWrite(key)
+        doWithoutCancellation {
+            unlockWrite(key)
+        }
     }
 }
 
@@ -222,8 +240,10 @@ suspend inline fun <T, R> SmartKeyRWLocker<T>.withWriteLocks(keys: Iterable<T>, 
         }
         return action()
     } finally {
-        locked.forEach {
-            unlockWrite(it)
+        doWithoutCancellation {
+            locked.forEach {
+                unlockWrite(it)
+            }
         }
     }
 }

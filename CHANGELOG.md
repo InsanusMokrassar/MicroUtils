@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.33.3
+
+* `Coroutines`:
+  * Add `doWithoutCancellation` to run a suspending block in a `NonCancellable` context.
+  * `SmartKeyRWLocker`:
+    * Restore permits when cancellation interrupts lock acquisition, including key lookup in `acquireRead(key)`.
+    * Prevent cancellation from interrupting lock release in `withReadAcquire`, `withReadAcquires`, `withWriteLock` and `withWriteLocks`.
+    * Add regression tests for cancellation during key lookup and while holding read or write locks on one or more keys.
+
 ## 0.33.2
 
 * `Repos`:
