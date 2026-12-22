@@ -9,7 +9,6 @@ import dev.inmo.micro_utils.repos.ktor.common.*
 import dev.inmo.micro_utils.repos.ktor.common.containsRoute
 import dev.inmo.micro_utils.repos.ktor.common.countRoute
 import dev.inmo.micro_utils.repos.ktor.common.one_to_many.*
-import io.ktor.http.*
 import io.ktor.server.application.call
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
@@ -18,6 +17,7 @@ import io.ktor.utils.io.InternalAPI
 import io.ktor.util.reflect.typeInfo
 import kotlinx.serialization.*
 
+/** Registers read routes. A supplied value filters keys and pairs even when [valueDeserializer] returns null. */
 @OptIn(InternalAPI::class)
 inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
     originalRepo: ReadKeyValuesRepo<Key, Value>,
@@ -43,13 +43,20 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
     get(keysRoute) {
         val pagination = call.request.queryParameters.extractPagination
         val reversed = call.getQueryParameter(reversedParameterName) ?.toBoolean() ?: false
-        val value = call.getQueryParameter(valueParameterName) ?.let {
-            valueDeserializer(it)
-        }
+        val keys = call.getQueryParameter(field = valueParameterName)?.let {
+            originalRepo.keys(
+                v = valueDeserializer(it),
+                pagination = pagination,
+                reversed = reversed
+            )
+        } ?: originalRepo.keys(
+            pagination = pagination,
+            reversed = reversed
+        )
 
         call.respond(
-            value ?.let { originalRepo.keys(value, pagination, reversed) } ?: originalRepo.keys(pagination, reversed),
-            paginationWithKeysTypeInfo
+            message = keys,
+            typeInfo = paginationWithKeysTypeInfo
         )
     }
 
@@ -57,13 +64,14 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
         val key = keyDeserializer(
             call.getQueryParameterOrSendError(keyParameterName) ?: return@get
         )
-        val value = call.getQueryParameter(valueParameterName) ?.let {
-            valueDeserializer(it)
-        }
+        val contains = call.getQueryParameter(field = valueParameterName)?.let {
+            originalRepo.contains(
+                k = key,
+                v = valueDeserializer(it)
+            )
+        } ?: originalRepo.contains(k = key)
 
-        call.respond(
-            value ?.let { originalRepo.contains(key, value) } ?: originalRepo.contains(key)
-        )
+        call.respond(message = contains)
     }
 
     get(countRoute) {
@@ -76,6 +84,7 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
     }
 }
 
+/** Deserializes keys and values directly from Ktor's decoded query parameters, preserving literal percent escapes. */
 inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes(
     originalRepo: ReadKeyValuesRepo<Key, Value>,
     keySerializer: DeserializationStrategy<Key>,
@@ -84,10 +93,16 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes(
 ) = configureReadKeyValuesRepoRoutes(
     originalRepo,
     {
-        serialFormat.decodeFromString(keySerializer, it.decodeURLQueryComponent())
+        serialFormat.decodeFromString(
+            deserializer = keySerializer,
+            string = it
+        )
     },
     {
-        serialFormat.decodeFromString(valueSerializer, it.decodeURLQueryComponent())
+        serialFormat.decodeFromString(
+            deserializer = valueSerializer,
+            string = it
+        )
     }
 )
 

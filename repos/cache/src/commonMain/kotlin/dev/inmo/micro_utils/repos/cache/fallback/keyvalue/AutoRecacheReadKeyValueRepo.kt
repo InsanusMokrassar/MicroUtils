@@ -69,11 +69,21 @@ open class AutoRecacheReadKeyValueRepo<Id, RegisteredObject>(
         kvCache.count()
     }
 
+    /** A successful null result invalidates [k]. Only a failed lookup may use the fallback value. */
     override suspend fun get(k: Id): RegisteredObject? = actionWrapper.wrap {
-        originalRepo.get(k)
-    }.getOrNull() ?.also {
-        kvCache.set(k, it)
-    } ?: kvCache.get(k)
+        originalRepo.get(k = k)
+    }.onSuccess {
+        if (it == null) {
+            kvCache.unset(toUnset = listOf(element = k))
+        } else {
+            kvCache.set(
+                k = k,
+                v = it,
+            )
+        }
+    }.getOrElse {
+        kvCache.get(k = k)
+    }
 
     override suspend fun values(
         pagination: Pagination,

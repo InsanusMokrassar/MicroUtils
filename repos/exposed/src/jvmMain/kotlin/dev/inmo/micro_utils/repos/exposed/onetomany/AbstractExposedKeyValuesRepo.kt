@@ -32,13 +32,11 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
 
     protected abstract fun insert(k: Key, v: Value, it: UpdateBuilder<Int>)
 
+    /** Insert every supplied occurrence, including repeated values for the same key. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         transaction(database) {
             toAdd.keys.flatMap { k ->
                 toAdd[k] ?.mapNotNull { v ->
-                    if (selectAll().where { selectById(k).and(selectByValue(v)) }.limit(1).any()) {
-                        return@mapNotNull null
-                    }
                     val insertResult = insert {
                         insert(k, v, it)
                     }
@@ -52,6 +50,7 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
         }.forEach { _onNewValue.emit(it) }
     }
 
+    /** Insert all values in each replacement list, retaining repetitions. Keys mapped to empty lists are only deleted. */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         if (toSet.isEmpty()) return
         val prepreparedData = toSet.flatMap { (k, vs) ->
@@ -74,49 +73,39 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
                 it.asKey to it.asObject
             }
             oldObjects to inserted
-        }.let {
-            val mappedFirst = it
-                .first
-                .asSequence()
-                .groupBy { it.first }
-                .mapValues { it.value.map { it.second }.toSet() }
-            val mappedSecond = it
-                .second
-                .asSequence()
-                .groupBy { it.first }
-                .mapValues { it.value.map { it.second }.toSet() }
-            mappedFirst to mappedSecond
         }
-        val deletedResults = oldObjects.mapNotNull { (k, vs) ->
-            k to vs.filter { v ->
-                insertedResults[k] ?.contains(v) != true
-            }.ifEmpty { return@mapNotNull null }
-        }
-        deletedResults.forEach { (k, vs) ->
-            vs.forEach { v ->
-                _onValueRemoved.emit(k to v)
+
+        val remaining = insertedResults.groupingBy {
+            it
+        }.eachCount().toMutableMap()
+        oldObjects.forEach { pair ->
+            val count = remaining[pair] ?: 0
+            if (count > 0) {
+                remaining[pair] = count - 1
+            } else {
+                _onValueRemoved.emit(value = pair)
             }
         }
-        insertedResults.forEach { (k, vs) ->
-            vs.forEach { v ->
-                _onNewValue.emit(k to v)
-            }
+        insertedResults.forEach {
+            _onNewValue.emit(value = it)
         }
     }
 
+    /** Delete every matching row and publish one removal per affected row after commit. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
-        transaction(database) {
-            toRemove.keys.flatMap { k ->
-                toRemove[k] ?.mapNotNull { v ->
-                    if (deleteWhere { selectById(k).and(selectByValue(v)) } > 0 ) {
-                        k to v
-                    } else {
-                        null
+        transaction(db = database) {
+            toRemove.flatMap { (k, values) ->
+                values.flatMap { v ->
+                    val deleted = deleteWhere {
+                        selectById(k).and(selectByValue(v))
                     }
-                } ?: emptyList()
+                    List(size = deleted) {
+                        k to v
+                    }
+                }
             }
         }.forEach {
-            _onValueRemoved.emit(it)
+            _onValueRemoved.emit(value = it)
         }
     }
 

@@ -8,7 +8,7 @@ import dev.inmo.micro_utils.repos.ktor.common.one_to_many.onNewValueRoute
 import dev.inmo.micro_utils.repos.ktor.common.one_to_many.onValueRemovedRoute
 import io.ktor.client.HttpClient
 import io.ktor.http.ContentType
-import io.ktor.http.encodeURLQueryComponent
+import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.*
 
@@ -52,6 +52,8 @@ class KtorKeyValuesRepoClient<Key, Value> (
                 onDataCleared
             )
         )
+
+        /** Uses [subpart] for HTTP requests and every default WebSocket subscription. */
         inline operator fun <reified Key : Any, reified Value : Any> invoke(
             baseUrl: String,
             subpart: String,
@@ -59,13 +61,22 @@ class KtorKeyValuesRepoClient<Key, Value> (
             contentType: ContentType,
             noinline keySerializer: suspend (Key) -> String,
             onNewValue: Flow<Pair<Key, Value>> = httpClient.createStandardWebsocketFlow(
-                buildStandardUrl(baseUrl, onNewValueRoute),
+                url = buildStandardUrl(
+                    basePart = baseUrl,
+                    subpart = "$subpart/$onNewValueRoute"
+                ),
             ),
             onValueRemoved: Flow<Pair<Key, Value>> = httpClient.createStandardWebsocketFlow(
-                buildStandardUrl(baseUrl, onValueRemovedRoute),
+                url = buildStandardUrl(
+                    basePart = baseUrl,
+                    subpart = "$subpart/$onValueRemovedRoute"
+                ),
             ),
             onDataCleared: Flow<Key> = httpClient.createStandardWebsocketFlow(
-                buildStandardUrl(baseUrl, onDataClearedRoute),
+                url = buildStandardUrl(
+                    basePart = baseUrl,
+                    subpart = "$subpart/$onDataClearedRoute"
+                ),
             ),
             noinline valueSerializer: suspend (Value) -> String
         ) = KtorKeyValuesRepoClient(
@@ -81,6 +92,7 @@ class KtorKeyValuesRepoClient<Key, Value> (
     }
 }
 
+/** Escapes each serialized key and value as a single query parameter, including literal plus signs and separators. */
 inline fun <reified Key : Any, reified Value : Any> KtorKeyValuesRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
@@ -102,13 +114,19 @@ inline fun <reified Key : Any, reified Value : Any> KtorKeyValuesRepoClient(
     httpClient,
     contentType,
     {
-        serialFormat.encodeToString(keySerializer, it).encodeURLQueryComponent()
+        serialFormat.encodeToString(
+            serializer = keySerializer,
+            value = it
+        ).encodeURLParameter()
     },
     onNewValue,
     onValueRemoved,
     onDataCleared
 ) {
-    serialFormat.encodeToString(valueSerializer, it).encodeURLQueryComponent()
+    serialFormat.encodeToString(
+        serializer = valueSerializer,
+        value = it
+    ).encodeURLParameter()
 }
 
 inline fun <reified Key : Any, reified Value : Any> KtorKeyValuesRepoClient(

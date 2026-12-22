@@ -1,12 +1,11 @@
 package dev.inmo.micro_utils.repos.onetomany
 
+import android.database.Cursor
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.content.contentValuesOf
-import dev.inmo.micro_utils.common.mapNotNullA
 import dev.inmo.micro_utils.pagination.*
-import dev.inmo.micro_utils.pagination.utils.reverse
 import dev.inmo.micro_utils.repos.*
-import dev.inmo.micro_utils.repos.crud.asId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -50,22 +49,12 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }
 
+    /** Insert one row per occurrence and publish successful additions after the transaction. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         val added = mutableListOf<Pair<Key, Value>>()
         helper.blockingWritableTransaction {
             for ((k, values) in toAdd) {
                 values.forEach { v ->
-                    val kAsString = k.keyAsString()
-                    val vAsString = v.valueAsString()
-                    val isThere = select(tableName,
-                        null,
-                        "$idColumnName=? AND $valueColumnName=?",
-                        arrayOf(kAsString, vAsString),
-                        limit = limitClause(1)
-                    ).use { it.moveToFirst() }
-                    if (isThere) {
-                        return@forEach
-                    }
                     insert(
                         tableName,
                         null,
@@ -94,6 +83,11 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }
 
+    /**
+     * Replaces the supplied keys in one transaction, keeping all occurrences in input order.
+     * An empty replacement removes the key. Changes are emitted after commit.
+     * @throws SQLiteException if an insert fails, rolling back the entire replacement.
+     */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         val (clearedKeys, inserted) = helper.blockingWritableTransaction {
             toSet.mapNotNull { (k, _) ->
@@ -103,12 +97,21 @@ class OneToManyAndroidRepo<Key, Value>(
                     null
                 }
             } to toSet.flatMap { (k, values) ->
+                val encodedKey = k.keyAsString()
                 values.map { v ->
-                    insert(
+                    val encodedValue = v.valueAsString()
+                    val rowId = insertOrThrow(
                         tableName,
                         null,
-                        contentValuesOf(idColumnName to k.keyAsString(), valueColumnName to v.valueAsString())
+                        contentValuesOf(
+                            idColumnName to encodedKey,
+                            valueColumnName to encodedValue
+                        )
                     )
+                    if (rowId == -1L) {
+                        throw SQLiteException("Replacement row was not inserted into $tableName")
+                    }
+
                     k to v
                 }
             }
@@ -142,9 +145,10 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }.toLong()
 
+    /** Counts every stored row for [k], including repeated values returned by [get]. */
     override suspend fun count(k: Key): Long = helper.blockingReadableTransaction {
-        selectDistinct(
-            tableName,
+        select(
+            table = tableName,
             columns = valueColumnArray,
             selection = "$idColumnName=?",
             selectionArgs = arrayOf(k.keyAsString())
@@ -153,6 +157,7 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }.toLong()
 
+    /** Order rows by their insertion ID before applying the same page bounds in either direction. */
     override suspend fun get(
         k: Key,
         pagination: Pagination,
@@ -164,14 +169,14 @@ class OneToManyAndroidRepo<Key, Value>(
                 count
             )
         }
-        val resultPagination = pagination.let { if (reversed) pagination.reverse(count) else pagination }
         helper.blockingReadableTransaction {
             select(
-                tableName,
-                valueColumnArray,
+                table = tableName,
+                columns = valueColumnArray,
                 selection = "$idColumnName=?",
                 selectionArgs = arrayOf(k.keyAsString()),
-                limit = resultPagination.limitClause()
+                orderBy = if (reversed) "$internalId DESC" else "$internalId ASC",
+                limit = pagination.limitClause()
             ).use { c ->
                 mutableListOf<Value>().also {
                     if (c.moveToFirst()) {
@@ -187,89 +192,105 @@ class OneToManyAndroidRepo<Key, Value>(
         )
     }
 
-    override suspend fun keys(
+    /** Reads a page from the distinct key cursor, reversing positions before applying the page bounds. */
+    private fun Cursor.keyPage(
         pagination: Pagination,
         reversed: Boolean
-    ): PaginationResult<Key> = count().let { count ->
-        if (pagination.firstIndex >= count) {
-            return@let emptyList<Key>().createPaginationResult(
-                pagination,
-                count
-            )
-        }
-        val resultPagination = pagination.let { if (reversed) pagination.reverse(count) else pagination }
-        helper.blockingReadableTransaction {
-            selectDistinct(
-                tableName,
-                idColumnArray,
-                limit = resultPagination.limitClause()
-            ).use { c ->
-                mutableListOf<Key>().also {
-                    if (c.moveToFirst()) {
-                        do {
-                            it.add(c.getString(idColumnName).keyFromString())
-                        } while (c.moveToNext())
-                    }
-                }
-            }
+    ): PaginationResult<Key> {
+        val total = count
+        val pageSize = (total - pagination.firstIndex).coerceIn(
+            minimumValue = 0,
+            maximumValue = pagination.size
+        )
+
+        return List(size = pageSize) { offset ->
+            val index = pagination.firstIndex + offset
+            check(value = moveToPosition(if (reversed) total - index - 1 else index))
+            getString(columnName = idColumnName).keyFromString()
         }.createPaginationResult(
-            pagination,
-            count
+            pagination = pagination,
+            commonObjectsNumber = total.toLong()
         )
     }
 
+    /** Pages distinct keys and counts each key once regardless of the number of stored values. */
+    override suspend fun keys(
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<Key> = helper.blockingReadableTransaction {
+        selectDistinct(
+            table = tableName,
+            columns = idColumnArray
+        ).use { cursor ->
+            cursor.keyPage(
+                pagination = pagination,
+                reversed = reversed
+            )
+        }
+    }
+
+    /** Computes the page and total from distinct keys containing [v]. */
     override suspend fun keys(
         v: Value,
         pagination: Pagination,
         reversed: Boolean
-    ): PaginationResult<Key> = count().let { count ->
-        val resultPagination = pagination.let { if (reversed) pagination.reverse(count) else pagination }
-        helper.blockingReadableTransaction {
-            selectDistinct(
-                tableName,
-                idColumnArray,
-                selection = "$valueColumnName=?",
-                selectionArgs = arrayOf(v.valueAsString()),
-                limit = resultPagination.limitClause()
-            ).use { c ->
-                mutableListOf<Key>().also {
-                    if (c.moveToFirst()) {
-                        do {
-                            it.add(c.getString(idColumnName).keyFromString())
-                        } while (c.moveToNext())
-                    }
-                }
-            }
-        }.createPaginationResult(
-            pagination,
-            count
-        )
-    }
-
-    override suspend fun remove(toRemove: Map<Key, List<Value>>) {
-        helper.blockingWritableTransaction {
-            toRemove.flatMap { (k, vs) ->
-                vs.mapNotNullA { v ->
-                    if (delete(tableName, "$idColumnName=? AND $valueColumnName=?", arrayOf(k.keyAsString(), v.valueAsString())) > 0) {
-                        k to v
-                    } else {
-                        null
-                    }
-                }
-            }
-        }.forEach { (k, v) ->
-            _onValueRemoved.emit(k to v)
+    ): PaginationResult<Key> = helper.blockingReadableTransaction {
+        selectDistinct(
+            table = tableName,
+            columns = idColumnArray,
+            selection = "$valueColumnName=?",
+            selectionArgs = arrayOf(v.valueAsString())
+        ).use { cursor ->
+            cursor.keyPage(
+                pagination = pagination,
+                reversed = reversed
+            )
         }
     }
 
+    /** Publish one removal for each deleted row, including equal rows belonging to the same key. */
+    override suspend fun remove(toRemove: Map<Key, List<Value>>) {
+        helper.blockingWritableTransaction {
+            toRemove.flatMap { (k, values) ->
+                values.flatMap { v ->
+                    val deleted = delete(
+                        tableName,
+                        "$idColumnName=? AND $valueColumnName=?",
+                        arrayOf(
+                            k.keyAsString(),
+                            v.valueAsString()
+                        )
+                    )
+                    List(size = deleted) {
+                        k to v
+                    }
+                }
+            }
+        }.forEach {
+            _onValueRemoved.emit(value = it)
+        }
+    }
+
+    /** Remove all occurrences of [v] and report the decoded key of each deleted row after commit. */
     override suspend fun removeWithValue(v: Value) {
         helper.blockingWritableTransaction {
-            val keys = select(tableName, idColumnArray, "$valueColumnName=?", arrayOf(v.valueAsString())).map {
-                it.asId.keyFromString()
+            val keys = select(
+                table = tableName,
+                columns = idColumnArray,
+                selection = "$valueColumnName=?",
+                selectionArgs = arrayOf(v.valueAsString())
+            ).use { cursor ->
+                cursor.map { row ->
+                    row.getString(columnName = idColumnName).keyFromString()
+                }
             }
-            keys.filter {
-                delete(tableName, "$idColumnName=? AND $valueColumnName=?", arrayOf(it.keyAsString(), v.valueAsString())) > 0
-            }
+
+            delete(
+                tableName,
+                "$valueColumnName=?",
+                arrayOf(v.valueAsString())
+            )
+            keys
         }.forEach { k ->
             _onValueRemoved.emit(k to v)
         }

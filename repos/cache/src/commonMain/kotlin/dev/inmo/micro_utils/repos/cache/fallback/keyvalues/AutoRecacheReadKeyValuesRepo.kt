@@ -3,12 +3,8 @@ package dev.inmo.micro_utils.repos.cache.fallback.keyvalues
 import dev.inmo.micro_utils.coroutines.runCatchingSafely
 import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.pagination.PaginationResult
-import dev.inmo.micro_utils.pagination.changeResultsUnchecked
-import dev.inmo.micro_utils.pagination.createPaginationResult
 import dev.inmo.micro_utils.pagination.emptyPaginationResult
-import dev.inmo.micro_utils.pagination.firstIndex
-import dev.inmo.micro_utils.pagination.utils.doForAllWithNextPaging
-import dev.inmo.micro_utils.pagination.utils.optionallyReverse
+import dev.inmo.micro_utils.pagination.utils.getAllWithNextPaging
 import dev.inmo.micro_utils.pagination.utils.paginate
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.MapKeyValueRepo
@@ -65,36 +61,25 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
         kvCache.getAll().values.sumOf { it.size.toLong() }
     }
 
+    /** On failure, scan cached pages in order and apply the requested page and direction to matching keys. */
     override suspend fun keys(
         v: RegisteredObject,
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<Id> = actionWrapper.wrap {
-        originalRepo.keys(v, pagination, reversed)
+        originalRepo.keys(
+            v = v,
+            pagination = pagination,
+            reversed = reversed,
+        )
     }.getOrElse {
-        val results = mutableListOf<Id>()
-
-        val toSkip = pagination.firstIndex
-        var count = 0
-
-        doForAllWithNextPaging {
-            kvCache.keys(pagination, reversed).also {
-                it.results.forEach {
-                    if (kvCache.get(it) ?.contains(v) == true) {
-                        count++
-                        if (count < toSkip || results.size >= pagination.size) {
-                            return@forEach
-                        } else {
-                            results.add(it)
-                        }
-                    }
-                }
-            }
-        }
-
-        return@getOrElse results.createPaginationResult(
-            pagination,
-            count.toLong()
+        getAllWithNextPaging {
+            kvCache.keys(pagination = it)
+        }.filter {
+            kvCache.get(k = it)?.contains(element = v) == true
+        }.paginate(
+            with = pagination,
+            reversed = reversed,
         )
     }
 
@@ -105,27 +90,29 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
         originalRepo.keys(pagination, reversed)
     }.getOrElse { kvCache.keys(pagination, reversed) }
 
+    /** Cache complete lists in forward order. A partial page cannot establish the number or order of other values. */
     override suspend fun get(
         k: Id,
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<RegisteredObject> = actionWrapper.wrap {
-        originalRepo.get(k, pagination, reversed)
-    }.getOrNull() ?.also {
-        it.results.forEach {
-            kvCache.set(k, ((kvCache.get(k) ?: return@also) + it).distinct())
+        originalRepo.get(
+            k = k,
+            pagination = pagination,
+            reversed = reversed,
+        )
+    }.getOrNull()?.also { page ->
+        when {
+            page.objectsNumber == 0L -> kvCache.unset(toUnset = listOf(element = k))
+            page.results.size.toLong() == page.objectsNumber -> kvCache.set(
+                k = k,
+                v = if (reversed) page.results.reversed() else page.results.toList(),
+            )
         }
-    } ?: kvCache.get(k) ?.run {
-        paginate(pagination.optionallyReverse(size, reversed)).let {
-            if (reversed) {
-                it.changeResultsUnchecked(
-                    it.results.reversed()
-                )
-            } else {
-                it
-            }
-        }
-    } ?: emptyPaginationResult()
+    } ?: kvCache.get(k = k)?.paginate(
+        with = pagination,
+        reversed = reversed,
+    ) ?: emptyPaginationResult(basePagination = pagination)
 
     override suspend fun count(k: Id): Long = actionWrapper.wrap {
         originalRepo.count(k)
@@ -133,12 +120,36 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
         kvCache.get(k) ?.size ?.toLong() ?: 0L
     }
 
-    override suspend fun contains(k: Id, v: RegisteredObject): Boolean {
+    /** Reconcile membership after a successful lookup, evicting keys with no remaining cached values. */
+    override suspend fun contains(
+        k: Id,
+        v: RegisteredObject,
+    ): Boolean {
         return (actionWrapper.wrap {
-            originalRepo.contains(k, v)
-        }.getOrNull() ?.also {
-            kvCache.set(k, ((kvCache.get(k) ?: return@also) + v).distinct())
-        }) ?: (kvCache.get(k) ?.contains(v) == true)
+            originalRepo.contains(
+                k = k,
+                v = v,
+            )
+        }.getOrNull()?.also { present ->
+            val values = kvCache.get(k = k) ?: return@also
+            if (present != (v in values)) {
+                val updated = if (present) {
+                    actionWrapper.wrap {
+                        originalRepo.getAll(k = k)
+                    }.getOrNull() ?: return@also
+                } else {
+                    values - setOf(element = v)
+                }
+                if (updated.isEmpty()) {
+                    kvCache.unset(toUnset = listOf(element = k))
+                } else {
+                    kvCache.set(
+                        k = k,
+                        v = updated,
+                    )
+                }
+            }
+        }) ?: (kvCache.get(k = k)?.contains(element = v) == true)
     }
 
     @OverrideRequireManualInvalidation

@@ -2,6 +2,61 @@
 
 ## 0.33.4
 
+* `Repos`:
+  * `Common`:
+    * Preserve list order and duplicates in `KeyValuesRepo.add` and `set`. Count each occurrence and return each matching key once.
+    * Process every list supplied for the same key in batch `add` and `remove` calls.
+    * Remove all matching occurrences with `remove` and `removeWithValue`. Delete the key after removing the last value or calling `set(key, emptyList())`.
+    * Delete matching keys and all associated values in `clearWithValue`.
+    * Apply batch CRUD updates in order. Return only the final object per updated ID and emit each result once via `updatedObjectsFlow`.
+    * Fix reverse pagination in repository adapters, including partially filled last pages.
+    * Count individual values in `ReadKeyValuesFromKeyValueRepo` and report only actual additions and removals in `KeyValuesFromKeyValueRepo`.
+    * Match lists by order and multiplicity and return `null` for missing keys in `ReadKeyValueFromKeyValuesRepo`.
+  * `InMemory`:
+    * Prevent `MapCRUDRepo` from blocking when reading pages with a single read permit.
+    * Use the same key order for key and value pages in `MapKeyValueRepo` and emit one removal per deleted key, including keys mapped to `null`.
+    * Return independent list snapshots from `MapKeyValuesRepo` and preserve pagination metadata for missing keys.
+  * `JVM`:
+    * Skip self-copies in `FileKeyValueRepo` and restrict matching by file to the repository directory.
+    * Sort files before pagination and report each deletion once, including while `WatchService` is active.
+    * Keep watching successive file changes and close the watcher on cancellation.
+  * `Exposed`:
+    * Preserve duplicate rows in `KeyValuesRepo` and report each removed occurrence, including when replacing a list.
+    * Reverse values within each key in `get` and `getAll`.
+    * Emit each deleted CRUD ID once and skip missing IDs.
+  * `Android`:
+    * Roll back the entire `OneToManyAndroidRepo.set` transaction on insertion failure and publish changes only after commit.
+    * Page values in insertion order or reverse order and compute key page totals from distinct matching keys.
+    * Decode keys correctly in `removeWithValue` and preserve total counts on empty CRUD pages.
+    * Invalidate the `KeyValueStore` cache after clearing `SharedPreferences` and fix reverse pagination for filtered keys.
+  * `Cache`:
+    * Prevent deadlocks when reading pages through empty `KV` and `KVs` caches.
+    * Clear both stored entries and queued keys in `SimpleKVCache.clear`.
+    * Distinguish partially populated caches from complete snapshots in `Full` repositories.
+    * Preserve list order and duplicates across replacements, reverse reads and removals in cached repositories.
+    * Fix bulk deletion and preserve empty page metadata in `Full` and `DirectFull` repositories.
+    * Evict stale entries after successful lookups of missing records in `AutoRecache` and retain complete fallback lists after partial reads.
+    * Fix filtered fallback pagination and deliver repeated removal and clear events after key recreation.
+    * Refresh cached lists from readable sources and track writes through the wrapper for write-only sources.
+  * `Ktor`:
+    * Encode string query parameters once and distinguish an explicit `null` value filter from an omitted filter.
+    * Require a reified `IdType` in `KtorReadCRUDRepoClient` factories to deserialize ID pages and maps correctly.
+    * Propagate HTTP errors from `get` and `getById` and return `null` for HTTP 204.
+    * Include the repository `subpart` in WebSocket subscription URLs.
+  * `Tests`:
+    * Add regression tests for repository contracts, adapters, file events, SQLite transactions, caches and Ktor transport.
+    * Add opt-in tests for shared table versions across Android databases and writes that bypass write-only cache wrappers.
+    * Increase `creatingWorksProperly` test timeouts from 120 to 240 seconds.
+* `Pagination`:
+  * Revisit the current page in `doAllWithCurrentPaging` to avoid skipping entries during bulk deletion.
+* `Ktor`:
+  * `Client`:
+    * Convert HTTP and HTTPS URLs to WS and WSS in `createStandardWebsocketFlow` and wait one second before retrying failed connections by default.
+* `FSM`:
+  * Remove the old context when moving a state in `KeyValueBasedDefaultStatesManagerRepo`.
+  * Protect replacement states from stale removal requests in `InMemoryDefaultStatesManagerRepo`.
+  * Add regression tests for context changes and stale removals.
+
 ## 0.33.3
 
 * `Coroutines`:

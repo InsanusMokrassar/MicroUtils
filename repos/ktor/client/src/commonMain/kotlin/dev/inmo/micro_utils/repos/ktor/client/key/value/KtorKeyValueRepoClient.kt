@@ -7,7 +7,7 @@ import dev.inmo.micro_utils.repos.ktor.common.key_value.onNewValueRoute
 import dev.inmo.micro_utils.repos.ktor.common.key_value.onValueRemovedRoute
 import io.ktor.client.HttpClient
 import io.ktor.http.ContentType
-import io.ktor.http.encodeURLQueryComponent
+import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.*
 
@@ -43,6 +43,8 @@ class KtorKeyValueRepoClient<Key, Value> (
                 onValueRemoved
             )
         )
+
+        /** Uses [subpart] for HTTP requests and every default WebSocket subscription. */
         inline operator fun <reified Key, reified Value> invoke(
             baseUrl: String,
             subpart: String,
@@ -50,10 +52,16 @@ class KtorKeyValueRepoClient<Key, Value> (
             contentType: ContentType,
             noinline idSerializer: suspend (Key) -> String,
             onNewValue: Flow<Pair<Key, Value>> = httpClient.createStandardWebsocketFlow(
-                buildStandardUrl(baseUrl, onNewValueRoute),
+                url = buildStandardUrl(
+                    basePart = baseUrl,
+                    subpart = "$subpart/$onNewValueRoute"
+                ),
             ),
             onValueRemoved: Flow<Key> = httpClient.createStandardWebsocketFlow(
-                buildStandardUrl(baseUrl, onValueRemovedRoute),
+                url = buildStandardUrl(
+                    basePart = baseUrl,
+                    subpart = "$subpart/$onValueRemovedRoute"
+                ),
             ),
             noinline valueSerializer: suspend (Value) -> String
         ) = KtorKeyValueRepoClient(
@@ -68,6 +76,7 @@ class KtorKeyValueRepoClient<Key, Value> (
     }
 }
 
+/** Escapes each serialized key and value as a single query parameter, including literal plus signs and separators. */
 inline fun <reified Key, reified Value> KtorKeyValueRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
@@ -80,10 +89,16 @@ inline fun <reified Key, reified Value> KtorKeyValueRepoClient(
     httpClient,
     contentType,
     {
-        serialFormat.encodeToString(idSerializer, it).encodeURLQueryComponent()
+        serialFormat.encodeToString(
+            serializer = idSerializer,
+            value = it
+        ).encodeURLParameter()
     }
 ) {
-    serialFormat.encodeToString(valueSerializer, it).encodeURLQueryComponent()
+    serialFormat.encodeToString(
+        serializer = valueSerializer,
+        value = it
+    ).encodeURLParameter()
 }
 
 inline fun <reified Key, reified Value> KtorKeyValueRepoClient(

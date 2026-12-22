@@ -4,9 +4,7 @@ import dev.inmo.micro_utils.coroutines.SmartRWLocker
 import dev.inmo.micro_utils.coroutines.withReadAcquire
 import dev.inmo.micro_utils.coroutines.withWriteLock
 import dev.inmo.micro_utils.pagination.*
-import dev.inmo.micro_utils.pagination.utils.optionallyReverse
 import dev.inmo.micro_utils.pagination.utils.paginate
-import dev.inmo.micro_utils.pagination.utils.reverse
 import kotlinx.coroutines.flow.*
 
 /**
@@ -20,59 +18,67 @@ class MapReadKeyValuesRepo<Key, Value>(
     private val map: Map<Key, List<Value>> = emptyMap(),
     private val locker: SmartRWLocker = SmartRWLocker()
 ) : ReadKeyValuesRepo<Key, Value> {
-    override suspend fun get(k: Key, pagination: Pagination, reversed: Boolean): PaginationResult<Value> {
-        val list = locker.withReadAcquire {
-            map[k] ?: return emptyPaginationResult()
+    /** Slice values in the requested direction and retain the pagination for absent keys. */
+    override suspend fun get(
+        k: Key,
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<Value> {
+        return locker.withReadAcquire {
+            map[k].orEmpty().paginate(
+                with = pagination,
+                reversed = reversed
+            )
         }
-
-        return list.paginate(
-            if (reversed) {
-                pagination.reverse(list.size)
-            } else {
-                pagination
-            }
-        )
     }
 
+    /** Copy the list while holding the lock so later writes cannot change the result. */
     override suspend fun getAll(k: Key, reversed: Boolean): List<Value> {
-        return locker.withReadAcquire { map[k] ?.optionallyReverse(reversed) ?: return emptyList() }
+        return locker.withReadAcquire {
+            val values = map[k] ?: return@withReadAcquire emptyList()
+            if (reversed) values.reversed() else values.toList()
+        }
     }
 
+    /** Snapshot every list, including lists read in the original order. */
     override suspend fun getAll(reverseLists: Boolean): Map<Key, List<Value>> {
         return locker.withReadAcquire {
             if (reverseLists) {
                 map.mapValues { it.value.reversed() }
             } else {
-                map.toMap()
+                map.mapValues {
+                    it.value.toList()
+                }
             }
         }
     }
 
-    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<Key> {
-        val keys = locker.withReadAcquire {
-            map.keys
-        }
-        val actualPagination = if (reversed) pagination.reverse(keys.size) else pagination
-        return keys.paginate(actualPagination).let {
-            if (reversed) {
-                it.copy(results = it.results.reversed())
-            } else {
-                it
-            }
+    /** Apply the page offset after choosing the iteration direction. */
+    override suspend fun keys(
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<Key> {
+        return locker.withReadAcquire {
+            map.keys.toList().paginate(
+                with = pagination,
+                reversed = reversed
+            )
         }
     }
 
-    override suspend fun keys(v: Value, pagination: Pagination, reversed: Boolean): PaginationResult<Key> {
-        val keys = locker.withReadAcquire {
-            map.keys.filter { map[it] ?.contains(v) == true }
-        }
-        val actualPagination = if (reversed) pagination.reverse(keys.size) else pagination
-        return keys.paginate(actualPagination).let {
-            if (reversed) {
-                it.copy(results = it.results.reversed())
-            } else {
-                it
-            }
+    /** Filter by [v] before applying direction and offset to the selected keys. */
+    override suspend fun keys(
+        v: Value,
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<Key> {
+        return locker.withReadAcquire {
+            map.keys.filter {
+                map[it]?.contains(v) == true
+            }.paginate(
+                with = pagination,
+                reversed = reversed
+            )
         }
     }
 
@@ -111,27 +117,39 @@ class MapWriteKeyValuesRepo<Key, Value>(
         _onDataCleared.asSharedFlow()
     }
 
+    /** Append each occurrence under the lock, then report the stored values in input order. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         locker.withWriteLock {
-            toAdd.keys.mapNotNull { k ->
-                (k to toAdd[k]).takeIf {
-                    map.getOrPut(k) { mutableListOf() }.addAll(toAdd[k] ?: return@mapNotNull null)
-                }
+            toAdd.forEach { (key, values) ->
+                if (values.isEmpty()) return@forEach
+                map.getOrPut(key = key) {
+                    mutableListOf()
+                }.addAll(elements = values)
             }
-        }.forEach { (k, vs) ->
-            vs ?.forEach { v ->
-                _onNewValue.emit(k to v)
+        }
+        toAdd.forEach { (key, values) ->
+            values.forEach {
+                _onNewValue.emit(value = key to it)
             }
         }
     }
 
+    /** Preserve repeated values and notify subscribers when an empty replacement clears a key. */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         if (toSet.isEmpty()) return
 
+        val cleared = mutableListOf<Key>()
         locker.withWriteLock {
-            map.putAll(
-                toSet.mapValues { it.value.toMutableList() }
-            )
+            toSet.forEach { (key, values) ->
+                if (values.isEmpty()) {
+                    if (map.remove(key = key) != null) cleared.add(element = key)
+                } else {
+                    map[key] = values.toMutableList()
+                }
+            }
+        }
+        cleared.forEach {
+            _onDataCleared.emit(value = it)
         }
         toSet.forEach { (k, v) ->
             v.forEach {
@@ -145,17 +163,20 @@ class MapWriteKeyValuesRepo<Key, Value>(
         removeValues { toRemove }
     }
 
+    /** Report only stored pairs removed under the lock and notify listeners after unlocking. */
     private suspend fun removeValues(valuesToRemove: () -> Map<Key, List<Value>>) {
         val removed = mutableListOf<Pair<Key, Value>>()
         val cleared = mutableListOf<Key>()
         locker.withWriteLock {
             valuesToRemove().forEach { (key, values) ->
                 val stored = map[key] ?: return@forEach
-                if (stored.removeAll(values)) {
-                    values.forEach { value ->
-                        removed.add(key to value)
-                    }
+                val matches = values.toSet()
+                stored.filter {
+                    it in matches
+                }.mapTo(destination = removed) {
+                    key to it
                 }
+                stored.removeAll(elements = matches)
                 if (stored.isEmpty()) {
                     map.remove(key)
                     cleared.add(key)
@@ -170,17 +191,14 @@ class MapWriteKeyValuesRepo<Key, Value>(
         }
     }
 
+    /** Remove all matches, including repeated values, and clear the keys left empty. */
     override suspend fun removeWithValue(v: Value) {
-        locker.withWriteLock {
-            map.mapNotNull { (k, values) ->
-                if (values.remove(v)) {
-                    k to v
-                } else {
-                    null
-                }
+        removeValues {
+            map.filterValues {
+                v in it
+            }.mapValues {
+                listOf(element = v)
             }
-        }.forEach {
-            _onValueRemoved.emit(it)
         }
     }
 
@@ -190,12 +208,12 @@ class MapWriteKeyValuesRepo<Key, Value>(
         } ?.also { _onDataCleared.emit(k) }
     }
 
+    /** Clear the complete list of each key containing [v] in the same write operation. */
     override suspend fun clearWithValue(v: Value) {
         removeValues {
-            map.mapNotNull { (key, values) ->
-                val matchingValues = values.filter { it == v }
-                if (matchingValues.isEmpty()) null else key to matchingValues
-            }.toMap()
+            map.filterValues {
+                v in it
+            }
         }
     }
 }

@@ -133,11 +133,11 @@ interface WriteCRUDRepo<ObjectType, IdType, InputValueType> : Repo {
     suspend fun update(id: IdType, value: InputValueType): ObjectType?
 
     /**
-     * Batch-updates objects using the given list of ID-value pairs.
-     * Successfully updated objects must be emitted via [updatedObjectsFlow].
+     * Applies the input pairs in sequence. For every successfully updated ID, return its final
+     * object once and emit that same object once via [updatedObjectsFlow].
      *
      * @param values List of [UpdatedValuePair] entries mapping IDs to new input values
-     * @return List of successfully updated [ObjectType] instances
+     * @return One final [ObjectType] per successfully updated ID
      */
     suspend fun update(values: List<UpdatedValuePair<IdType, InputValueType>>): List<ObjectType>
 

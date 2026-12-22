@@ -1,14 +1,14 @@
 package dev.inmo.micro_utils.repos.cache.fallback.keyvalues
 
-import dev.inmo.micro_utils.coroutines.subscribeSafelyWithoutExceptions
+import dev.inmo.micro_utils.coroutines.subscribeLoggingDropExceptions
 import dev.inmo.micro_utils.pagination.utils.doForAllWithNextPaging
 import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.FallbackCacheRepo
 import dev.inmo.micro_utils.repos.pagination.maxPagePagination
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.distinctUntilChanged
 
 open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject>(
     protected val originalRepo: WriteKeyValuesRepo<Id, RegisteredObject>,
@@ -20,29 +20,49 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject>(
 
     override val onNewValue: Flow<Pair<Id, RegisteredObject>>
         get() = originalRepo.onNewValue
+
+    /** Clearing a recreated key produces a new event even when the key equals the previous one. */
     override val onDataCleared: Flow<Id>
-        get() = (originalRepo.onDataCleared).distinctUntilChanged()
+        get() = originalRepo.onDataCleared
 
-    private val onDataClearedListeningJob = originalRepo.onDataCleared.subscribeSafelyWithoutExceptions(scope) {
-        kvCache.unset(it)
+    /** Reconcile notifications with the latest readable list. Write-only sources use direct updates. */
+    private suspend fun refresh(key: Id) {
+        if (originalRepo is KeyValuesRepo<Id, RegisteredObject>) {
+            storeValues(
+                key = key,
+                values = originalRepo.getAll(k = key),
+            )
+        }
     }
 
-    private val onRemovingUpdatesListeningJob = originalRepo.onValueRemoved.subscribeSafelyWithoutExceptions(scope) {
-        kvCache.set(
-            it.first,
-            (kvCache.get(
-                it.first
-            ) ?: return@subscribeSafelyWithoutExceptions) - it.second
-        )
+    /** A later write can already have recreated the cleared key. */
+    private val onDataClearedListeningJob = originalRepo.onDataCleared.subscribeLoggingDropExceptions(scope = scope) {
+        refresh(key = it)
     }
 
-    private val onNewAndUpdatedObjectsListeningJob = originalRepo.onNewValue.subscribeSafelyWithoutExceptions(scope) {
-        kvCache.set(
-            it.first,
-            (kvCache.get(
-                it.first
-            ) ?: return@subscribeSafelyWithoutExceptions) + it.second
-        )
+    /** Reload after removal so a later addition is preserved. */
+    private val onRemovingUpdatesListeningJob = originalRepo.onValueRemoved.subscribeLoggingDropExceptions(scope = scope) {
+        refresh(key = it.first)
+    }
+
+    /** Repeated values and delayed notifications are both represented by the final snapshot. */
+    private val onNewAndUpdatedObjectsListeningJob = originalRepo.onNewValue.subscribeLoggingDropExceptions(scope = scope) {
+        refresh(key = it.first)
+    }
+
+    /** Keep the fallback entry absent when a replacement or removal leaves no values. */
+    private suspend fun storeValues(
+        key: Id,
+        values: List<RegisteredObject>,
+    ) {
+        if (values.isEmpty()) {
+            kvCache.unset(toUnset = listOf(element = key))
+        } else {
+            kvCache.set(
+                k = key,
+                v = values,
+            )
+        }
     }
 
     override suspend fun clearWithValue(v: RegisteredObject) {
@@ -63,30 +83,65 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject>(
         kvCache.unset(k)
     }
 
+    /** Remove every requested pair from cached lists, including repeated values. */
     override suspend fun remove(toRemove: Map<Id, List<RegisteredObject>>) {
-        originalRepo.remove(toRemove)
+        originalRepo.remove(toRemove = toRemove)
         toRemove.forEach { (k, v) ->
-            kvCache.set(k, (kvCache.get(k) ?: return@forEach) - v)
+            storeValues(
+                key = k,
+                values = (kvCache.get(k = k) ?: return@forEach) - v,
+            )
         }
     }
 
+    /** Drop all copies of [v] from the fallback, including the last value of a key. */
     override suspend fun removeWithValue(v: RegisteredObject) {
-        originalRepo.removeWithValue(v)
-        doForAllWithNextPaging(kvCache.maxPagePagination()) {
-            kvCache.keys(it).also {
-                it.results.forEach { id ->
-                    kvCache.get(id) ?.takeIf { it.contains(v) } ?.let {
-                        kvCache.set(id, it - v)
-                    }
-                }
+        originalRepo.removeWithValue(v = v)
+        kvCache.getAll().forEach { (key, values) ->
+            if (v in values) {
+                storeValues(
+                    key = key,
+                    values = values - setOf(element = v),
+                )
             }
         }
     }
 
+    /** Store replacements in source order only after a successful write. */
+    override suspend fun set(toSet: Map<Id, List<RegisteredObject>>) {
+        originalRepo.set(toSet = toSet)
+        toSet.forEach { (key, values) ->
+            storeValues(
+                key = key,
+                values = values.toList(),
+            )
+        }
+    }
+
+    /** Prefer the complete list on a cold cache. Keep the accepted batch if a follow-up read fails. */
     override suspend fun add(toAdd: Map<Id, List<RegisteredObject>>) {
-        originalRepo.add(toAdd)
-        toAdd.forEach { (k, v) ->
-            kvCache.set(k, (kvCache.get(k) ?: return@forEach) + v)
+        val updates = toAdd.filterValues {
+            it.isNotEmpty()
+        }.mapValues { (key, values) ->
+            kvCache.get(k = key).orEmpty() + values
+        }
+        originalRepo.add(toAdd = toAdd)
+        updates.forEach { (key, values) ->
+            val stored = if (originalRepo is KeyValuesRepo<Id, RegisteredObject>) {
+                try {
+                    originalRepo.getAll(k = key)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    values
+                }
+            } else {
+                values
+            }
+            storeValues(
+                key = key,
+                values = stored,
+            )
         }
     }
 

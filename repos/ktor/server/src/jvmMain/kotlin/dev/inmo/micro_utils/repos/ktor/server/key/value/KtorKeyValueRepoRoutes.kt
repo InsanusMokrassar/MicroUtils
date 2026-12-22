@@ -2,7 +2,6 @@ package dev.inmo.micro_utils.repos.ktor.server.key.value
 
 import dev.inmo.micro_utils.ktor.common.*
 import dev.inmo.micro_utils.repos.KeyValueRepo
-import io.ktor.http.*
 import io.ktor.server.routing.Route
 import kotlinx.serialization.*
 
@@ -15,6 +14,7 @@ inline fun <reified Key : Any, reified Value : Any> Route.configureKeyValueRepoR
     configureWriteKeyValueRepoRoutes(originalRepo)
 }
 
+/** Deserializes keys and values directly from Ktor's decoded query parameters, preserving literal percent escapes. */
 inline fun <reified Key : Any, reified Value : Any> Route.configureKeyValueRepoRoutes(
     originalRepo: KeyValueRepo<Key, Value>,
     idsSerializer: DeserializationStrategy<Key>,
@@ -23,10 +23,16 @@ inline fun <reified Key : Any, reified Value : Any> Route.configureKeyValueRepoR
 ) = configureKeyValueRepoRoutes(
     originalRepo,
     {
-        serialFormat.decodeFromString(idsSerializer, it.decodeURLQueryComponent())
+        serialFormat.decodeFromString(
+            deserializer = idsSerializer,
+            string = it
+        )
     },
     {
-        serialFormat.decodeFromString(valueSerializer, it.decodeURLQueryComponent())
+        serialFormat.decodeFromString(
+            deserializer = valueSerializer,
+            string = it
+        )
     }
 )
 

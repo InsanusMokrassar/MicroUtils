@@ -1,12 +1,9 @@
 package dev.inmo.micro_utils.repos.transforms.kvs
 
-import dev.inmo.micro_utils.pagination.FirstPagePagination
 import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.pagination.PaginationResult
-import dev.inmo.micro_utils.pagination.changeResultsUnchecked
 import dev.inmo.micro_utils.pagination.emptyPaginationResult
 import dev.inmo.micro_utils.pagination.utils.doForAllWithNextPaging
-import dev.inmo.micro_utils.pagination.utils.optionallyReverse
 import dev.inmo.micro_utils.pagination.utils.paginate
 import dev.inmo.micro_utils.repos.ReadKeyValueRepo
 import dev.inmo.micro_utils.repos.ReadKeyValuesRepo
@@ -23,20 +20,17 @@ import dev.inmo.micro_utils.repos.ReadKeyValuesRepo
 open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value>>(
     private val original: ReadKeyValueRepo<Key, ValuesIterable>
 ) : ReadKeyValuesRepo<Key, Value> {
+    /** Slice the stored iterable after choosing the traversal direction. */
     override suspend fun get(
         k: Key,
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<Value> {
-        val iterable = original.get(k) ?: return emptyPaginationResult(pagination)
-        val paginated = iterable.paginate(
-            pagination.optionallyReverse(iterable.count(), reversed)
+        val iterable = original.get(k = k) ?: return emptyPaginationResult(basePagination = pagination)
+        return iterable.toList().paginate(
+            with = pagination,
+            reversed = reversed
         )
-        return if (reversed) {
-            paginated.changeResultsUnchecked(paginated.results.reversed())
-        } else {
-            paginated
-        }
     }
 
     override suspend fun keys(
@@ -44,7 +38,10 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
         reversed: Boolean
     ): PaginationResult<Key> = original.keys(pagination, reversed)
 
-    override suspend fun count(): Long = original.count()
+    /** Count every stored pair, including repeated values. Empty collections contribute zero. */
+    override suspend fun count(): Long = original.getAll().values.sumOf {
+        it.count().toLong()
+    }
 
     override suspend fun count(k: Key): Long = original.get(k) ?.count() ?.toLong() ?: 0L
 
@@ -52,6 +49,7 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
 
     override suspend fun contains(k: Key): Boolean = original.contains(k)
 
+    /** Scan pages of keys independently of the number of key-value pairs. */
     override suspend fun keys(
         v: Value,
         pagination: Pagination,
@@ -59,7 +57,7 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
     ): PaginationResult<Key> {
         val keys = mutableSetOf<Key>()
 
-        doForAllWithNextPaging(FirstPagePagination(count().toInt())) {
+        doForAllWithNextPaging {
             original.keys(it).also {
                 it.results.forEach {
                     if (contains(it, v)) {
@@ -69,13 +67,9 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
             }
         }
 
-        val paginated = keys.paginate(
-            pagination.optionallyReverse(keys.count(), reversed)
+        return keys.toList().paginate(
+            with = pagination,
+            reversed = reversed
         )
-        return if (reversed) {
-            paginated.changeResultsUnchecked(paginated.results.reversed())
-        } else {
-            paginated
-        }
     }
 }

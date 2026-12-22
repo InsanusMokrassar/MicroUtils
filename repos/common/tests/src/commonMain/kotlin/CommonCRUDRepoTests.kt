@@ -114,6 +114,29 @@ abstract class CommonCRUDRepoTests : CommonRepoTests<CRUDRepo<CommonCRUDRepoTest
         assertEquals(expected.associateBy { it.id }, repo.getAll())
     }
 
+    /** R43. A batch returns just the stored final object for a repeated ID. */
+    @Test
+    fun R43RepeatedIdReturnsFinalObject() = runTest {
+        val repo = repoCreator()
+        val created = repo.create(values = listOf(element = New(data = "old"))).single()
+        val expected = created.copy(data = "two")
+        val updated = repo.update(
+            values = listOf(
+                created.id to New(data = "one"),
+                created.id to New(data = "two")
+            )
+        )
+
+        assertEquals(
+            expected = listOf(element = expected),
+            actual = updated
+        )
+        assertEquals(
+            expected = expected,
+            actual = repo.getById(id = created.id)
+        )
+    }
+
     @Test
     fun deletesObjectsByIds() = runTest {
         val repo = repoCreator()

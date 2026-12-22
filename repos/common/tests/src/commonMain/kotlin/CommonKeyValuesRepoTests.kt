@@ -10,6 +10,193 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 abstract class CommonKeyValuesRepoTests : CommonRepoTests<KeyValuesRepo<String, String>>() {
+    /** R42. Repeated additions append in order and each occurrence occupies one position in a page. */
+    @Test
+    fun R42AddPreservesRepeatedValuesAndCounts() = runTest {
+        val repo = repoCreator()
+        val initial = listOf(
+            "x",
+            "y",
+            "y"
+        )
+        repo.add(
+            k = "key",
+            v = initial
+        )
+        repo.add(
+            k = "key",
+            v = listOf(element = "y")
+        )
+        val expected = initial + "y"
+        assertEquals(
+            expected = expected,
+            actual = repo.getAll(k = "key")
+        )
+        assertEquals(
+            expected = 4L,
+            actual = repo.count(k = "key")
+        )
+        assertEquals(
+            expected = 4L,
+            actual = repo.count()
+        )
+
+        val second = Pagination(
+            page = 1,
+            size = 2
+        )
+        val values = repo.get(
+            k = "key",
+            pagination = second,
+            reversed = true
+        )
+        assertEquals(
+            expected = expected.reversed().drop(n = 2),
+            actual = values.results
+        )
+        assertEquals(
+            expected = 4L,
+            actual = values.objectsNumber
+        )
+        val keys = repo.keys(
+            v = "y",
+            pagination = second
+        )
+        assertEquals(
+            expected = 1L,
+            actual = keys.objectsNumber
+        )
+        assertTrue(actual = keys.results.isEmpty())
+    }
+
+    /** R42. Repeating a key in a batch must not drop earlier additions or removal requests. */
+    @Test
+    fun R42BatchesKeepEveryListForTheSameKey() = runTest {
+        val repo = repoCreator()
+        val x = "key" to listOf(element = "x")
+        val y = "key" to listOf(element = "y")
+        val z = "key" to listOf(element = "z")
+        repo.add(
+            x,
+            y,
+            y
+        )
+        repo.add(
+            keysAndValues = listOf(
+                x,
+                z
+            )
+        )
+        assertEquals(
+            expected = listOf(
+                "x",
+                "y",
+                "y",
+                "x",
+                "z"
+            ),
+            actual = repo.getAll(k = "key")
+        )
+
+        repo.remove(
+            x,
+            y
+        )
+        assertEquals(
+            expected = listOf(element = "z"),
+            actual = repo.getAll(k = "key")
+        )
+        repo.remove(
+            keysAndValues = listOf(
+                z,
+                x
+            )
+        )
+        assertFalse(actual = repo.contains(k = "key"))
+    }
+
+    /** R42. Replacing a list can change only its multiplicity. An empty replacement deletes the key. */
+    @Test
+    fun R42SetPreservesRepeatedValuesAndEmptyDeletes() = runTest {
+        val repo = repoCreator()
+        val initial = listOf(
+            "x",
+            "y"
+        )
+        repo.set(
+            k = "key",
+            v = initial
+        )
+        for (values in listOf(
+            initial + "y",
+            initial + "x",
+            initial
+        )) {
+            repo.set(
+                k = "key",
+                v = values
+            )
+            assertEquals(
+                expected = values,
+                actual = repo.getAll(k = "key")
+            )
+        }
+
+        repo.set(
+            k = "key",
+            v = emptyList()
+        )
+        assertFalse(actual = repo.contains(k = "key"))
+    }
+
+    /** R42. Remove every match, preserve repeated siblings and drop keys without remaining values. */
+    @Test
+    fun R42RemoveAllOccurrencesAndKeepRepeatedSiblings() = runTest {
+        val repo = repoCreator()
+        val matches = listOf(
+            "x",
+            "x"
+        )
+        val siblings = listOf(
+            "y",
+            "y"
+        )
+        repo.add(
+            toAdd = mapOf(
+                "first" to matches + siblings,
+                "second" to siblings + matches,
+                "third" to matches
+            )
+        )
+        repo.remove(
+            k = "first",
+            v = listOf(element = "x")
+        )
+        assertEquals(
+            expected = siblings,
+            actual = repo.getAll(k = "first")
+        )
+        assertEquals(
+            expected = siblings + matches,
+            actual = repo.getAll(k = "second")
+        )
+        repo.removeWithValue(v = "x")
+        assertEquals(
+            expected = mapOf(
+                "first" to siblings,
+                "second" to siblings
+            ),
+            actual = repo.getAll()
+        )
+        assertFalse(actual = repo.contains(k = "third"))
+
+        repo.remove(
+            k = "first",
+            v = listOf(element = "y")
+        )
+        assertFalse(actual = repo.contains(k = "first"))
+    }
+
     @Test
     fun getsValuesForKeyByPagination() = runTest {
         val repo = repoCreator()
@@ -144,14 +331,28 @@ abstract class CommonKeyValuesRepoTests : CommonRepoTests<KeyValuesRepo<String, 
         assertEquals(mapOf("second" to listOf("three")), repo.getAll())
     }
 
+    /** R01. Clearing a matching key also removes every sibling while preserving unrelated keys. */
     @Test
-    fun clearsMatchingValueAndDropsEmptyKeys() = runTest {
+    fun R01ClearsEveryKeyContainingTheValue() = runTest {
         val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("match", "keep"), "second" to listOf("other"), "third" to listOf("match")))
+        repo.add(
+            toAdd = mapOf(
+                "first" to listOf(
+                    "match",
+                    "sibling",
+                    "match"
+                ),
+                "second" to listOf(element = "other"),
+                "third" to listOf(element = "match")
+            )
+        )
 
-        repo.clearWithValue("match")
+        repo.clearWithValue(v = "match")
 
-        assertEquals(mapOf("first" to listOf("keep"), "second" to listOf("other")), repo.getAll())
+        assertEquals(
+            expected = mapOf(pair = "second" to listOf(element = "other")),
+            actual = repo.getAll()
+        )
     }
 
     @Test

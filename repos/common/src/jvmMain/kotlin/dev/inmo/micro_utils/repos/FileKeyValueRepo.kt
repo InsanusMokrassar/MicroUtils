@@ -3,7 +3,7 @@ package dev.inmo.micro_utils.repos
 import dev.inmo.micro_utils.common.Warning
 import dev.inmo.micro_utils.common.filename
 import dev.inmo.micro_utils.pagination.*
-import dev.inmo.micro_utils.pagination.utils.reverse
+import dev.inmo.micro_utils.pagination.utils.paginate
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
@@ -29,66 +29,41 @@ class FileReadKeyValueRepo(
         return null
     }
 
-    override suspend fun values(pagination: Pagination, reversed: Boolean): PaginationResult<File> {
-        val count = count()
-        val resultPagination = if (reversed) pagination.reverse(count) else pagination
-        val filesList = folder.list()
-        val files: Array<String> = if (resultPagination.firstIndex < count) {
-            val filesPaths = filesList.copyOfRange(resultPagination.firstIndex, resultPagination.lastIndexExclusive.coerceAtMost(filesList.size))
-
-            if (reversed) {
-                filesPaths.reversedArray()
-            } else {
-                filesPaths
-            }
-        } else {
-            emptyArray<String>()
+    /** Resolve exactly the same names that [keys] returns for the requested page. */
+    override suspend fun values(
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<File> = keys(
+        pagination = pagination,
+        reversed = reversed
+    ).changeResults {
+        results.map {
+            File(
+                folder,
+                it
+            )
         }
-        return files.map { File(folder, it) }.createPaginationResult(
-            resultPagination,
-            count
-        )
     }
 
-    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<String> {
-        val count = count()
-        val resultPagination = if (reversed) pagination.reverse(count) else pagination
-        val filesList = folder.list()
+    /** Select a page from a single sorted directory listing in the requested direction. */
+    override suspend fun keys(
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<String> = folder.list().orEmpty().sorted().paginate(
+        with = pagination,
+        reversed = reversed
+    )
 
-        val files: Array<String> = if (resultPagination.firstIndex < count) {
-            val filesPaths = filesList.copyOfRange(resultPagination.firstIndex, resultPagination.lastIndexExclusive.coerceAtMost(filesList.size))
-
-            if (reversed) {
-                filesPaths.reversedArray()
-            } else {
-                filesPaths
-            }
-        } else {
-            emptyArray<String>()
-        }
-
-        return files.toList().createPaginationResult(
-            resultPagination,
-            count
-        )
-    }
-
+    /** Only existing files directly under the repository directory have a matching file name. */
     override suspend fun keys(
         v: File,
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<String> {
-        val resultPagination = if (reversed) pagination.reverse(1L) else pagination
-        return if (resultPagination.isFirstPage) {
-            val fileSubpath = v.absolutePath.removePrefix(folder.absolutePath)
-            if (fileSubpath == v.absolutePath) {
-                emptyList()
-            } else {
-                listOf(fileSubpath)
-            }
-        } else {
-            emptyList()
-        }.createPaginationResult(resultPagination, 1L)
+        if (v.absoluteFile.parentFile != folder.absoluteFile || !v.isFile) {
+            return emptyPaginationResult(basePagination = pagination)
+        }
+        return listOf(element = v.name).paginate(with = pagination)
     }
 
     override suspend fun contains(key: String): Boolean {
@@ -101,7 +76,8 @@ class FileReadKeyValueRepo(
 }
 
 /**
- * Files watching will not correctly works on Android with version of API lower than API 26
+ * Watches [folder] with a single service until [filesChangedProcessingScope] is cancelled
+ * or the directory becomes invalid. File watching requires Android API 26 or newer.
  */
 @Warning("Files watching will not correctly works on Android Platform with version of API lower than API 26")
 class FileWriteKeyValueRepo(
@@ -113,26 +89,36 @@ class FileWriteKeyValueRepo(
     private val _onValueRemoved = MutableSharedFlow<String>()
     override val onValueRemoved: Flow<String> = _onValueRemoved.asSharedFlow()
 
+    /** Counts local deletions awaiting their filesystem events. Guard registration and deletion with the same lock. */
+    private var localDeletes: MutableMap<String, Int>? = null
+
     init {
         if (!folder.mkdirs() && !folder.exists()) {
             error("Unable to create folder ${folder.absolutePath}")
         }
         filesChangedProcessingScope ?.let {
             it.launch {
+                val watcher = FileSystems.getDefault().newWatchService()
                 try {
                     val folderPath = folder.toPath()
+                    synchronized(this@FileWriteKeyValueRepo) {
+                        folderPath.register(
+                            watcher,
+                            ENTRY_CREATE,
+                            ENTRY_MODIFY,
+                            ENTRY_DELETE
+                        )
+                        localDeletes = mutableMapOf()
+                    }
                     while (isActive) {
-                        val key = try {
-                            folderPath.register(FileSystems.getDefault().newWatchService(), ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE)
-                        } catch (e: Exception) {
-                            // add verbose way to show that file watching is not working
-                            return@launch
+                        val key = runInterruptible(context = Dispatchers.IO) {
+                            watcher.take()
                         }
 
                         for (event in key.pollEvents()) {
                             val relativeFilePath = (event.context() as? Path) ?: continue
-                            val file = relativeFilePath.toFile()
-                            val relativePath = file.toRelativeString(folder)
+                            val file = folderPath.resolve(relativeFilePath).toFile()
+                            val relativePath = relativeFilePath.toString()
 
                             when (event.kind()) {
                                 ENTRY_CREATE, ENTRY_MODIFY -> {
@@ -141,33 +127,42 @@ class FileWriteKeyValueRepo(
                                     }
                                 }
                                 ENTRY_DELETE -> {
-                                    launch {
-                                        _onValueRemoved.emit(relativePath)
+                                    val local = synchronized(this@FileWriteKeyValueRepo) {
+                                        val pending = localDeletes ?: return@synchronized false
+                                        val count = pending.remove(key = relativePath) ?: return@synchronized false
+                                        if (count > 1) pending[relativePath] = count - 1
+                                        true
                                     }
+                                    if (!local) _onValueRemoved.emit(value = relativePath)
                                 }
                             }
                         }
 
-                        if (key.isValid || folder.exists()) {
-                            continue
-                        }
-                        break
+                        if (!key.reset()) break
                     }
-                } catch (e: Throwable) {
-                    // add verbose way to notify that this functionality is disabled
+                } finally {
+                    synchronized(this@FileWriteKeyValueRepo) {
+                        localDeletes = null
+                    }
+                    watcher.close()
                 }
             }
         }
     }
 
+    /** Copy each source to its key. Copying a file onto itself preserves the original contents. */
     override suspend fun set(toSet: Map<String, File>) {
         val scope = CoroutineScope(currentCoroutineContext())
         toSet.map { (filename, fileSource) ->
             scope.launch {
                 val file = File(folder, filename)
 
-                file.delete()
-                fileSource.copyTo(file, overwrite = true)
+                if (fileSource.canonicalFile != file.canonicalFile) {
+                    fileSource.copyTo(
+                        target = file,
+                        overwrite = true
+                    )
+                }
                 if (!file.exists()) {
                     error("Can't create file $file with new content")
                 }
@@ -176,23 +171,28 @@ class FileWriteKeyValueRepo(
         }.joinAll()
     }
 
+    /** Notify once per successful deletion, even when the observer is starting or has stopped. */
     override suspend fun unset(toUnset: List<String>) {
-        toUnset.forEach {
-            val file = File(folder, it)
-            if (file.exists()) {
-                file.delete()
-                _onValueRemoved.emit(it)
+        toUnset.forEach { key ->
+            val file = File(
+                folder,
+                key
+            )
+            synchronized(this) {
+                if (!file.delete()) return@forEach
+                localDeletes?.let {
+                    it[key] = (it[key] ?: 0) + 1
+                }
             }
+            _onValueRemoved.emit(value = key)
         }
     }
 
+    /** Only a file in [folder] can select a stored key for deletion. */
     override suspend fun unsetWithValues(toUnset: List<File>) {
         val keys = toUnset.mapNotNull { v ->
-            val key = v.absolutePath.removePrefix(folder.absolutePath)
-            if (key != v.absolutePath) {
-                key
-            } else {
-                null
+            v.name.takeIf {
+                v.absoluteFile.parentFile == folder.absoluteFile && v.isFile
             }
         }
         unset(keys)
@@ -207,9 +207,16 @@ class FileKeyValueRepo(
 ) : KeyValueRepo<String, File>,
     WriteKeyValueRepo<String, File> by FileWriteKeyValueRepo(folder, filesChangedProcessingScope),
     ReadKeyValueRepo<String, File> by FileReadKeyValueRepo(folder) {
+    /** Emit the regular removal event for each stored file even without an external watcher. */
     override suspend fun clear() {
-        withContext(Dispatchers.IO) {
-            folder.listFiles() ?.forEach { runCatching { it.deleteRecursively() } }
+        withContext(context = Dispatchers.IO) {
+            folder.listFiles()?.forEach { file ->
+                if (file.isDirectory) {
+                    file.deleteRecursively()
+                } else {
+                    unset(toUnset = listOf(element = file.name))
+                }
+            }
         }
     }
 }

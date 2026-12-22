@@ -10,6 +10,7 @@ import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.util.ActualizeAllClearMode
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
+import dev.inmo.micro_utils.repos.transforms.kvs.asKeyValuesRepo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
@@ -29,14 +30,16 @@ open class DirectFullReadKeyValuesCacheRepo<Key,Value>(
         kvCache.actualizeAll(parentRepo, locker = locker)
     }
 
-    override suspend fun get(k: Key, pagination: Pagination, reversed: Boolean): PaginationResult<Value> {
-        return locker.withReadAcquire {
-            kvCache.get(k) ?.paginate(
-                pagination.let { if (reversed) it.reverse(count(k)) else it }
-            ) ?.let {
-                if (reversed) it.copy(results = it.results.reversed()) else it
-            }
-        } ?: emptyPaginationResult()
+    /** Traverse cached values in the requested direction before selecting a page. */
+    override suspend fun get(
+        k: Key,
+        pagination: Pagination,
+        reversed: Boolean,
+    ): PaginationResult<Value> = locker.withReadAcquire {
+        kvCache.get(k = k)?.paginate(
+            with = pagination,
+            reversed = reversed,
+        ) ?: emptyPaginationResult(basePagination = pagination)
     }
 
     override suspend fun getAll(k: Key, reversed: Boolean): List<Value> {
@@ -56,10 +59,16 @@ open class DirectFullReadKeyValuesCacheRepo<Key,Value>(
             }
         } ?: emptyMap()
     }
-    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<Key> {
-        return locker.withReadAcquire {
-            kvCache.keys(pagination, reversed).takeIf { it.results.isNotEmpty() }
-        } ?: emptyPaginationResult()
+
+    /** Keep the requested bounds and total from the cache even when the page contains no keys. */
+    override suspend fun keys(
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<Key> = locker.withReadAcquire {
+        kvCache.keys(
+            pagination = pagination,
+            reversed = reversed
+        )
     }
 
     override suspend fun count(): Long = locker.withReadAcquire {
@@ -72,22 +81,20 @@ open class DirectFullReadKeyValuesCacheRepo<Key,Value>(
 
     override suspend fun contains(k: Key): Boolean = locker.withReadAcquire { kvCache.contains(k) }
 
+    /** Filter cached keys before applying direction and page bounds. */
     override suspend fun keys(
         v: Value,
         pagination: Pagination,
         reversed: Boolean
-    ): PaginationResult<Key> {
-        val keys = locker.withReadAcquire {
-            getAllWithNextPaging { kvCache.keys(it) }.filter { kvCache.get(it)?.contains(v) == true }
-                .optionallyReverse(reversed)
-        }
-        val result = if (keys.isNotEmpty()) {
-            keys.paginate(pagination.optionallyReverse(keys.size, reversed)).takeIf { it.results.isNotEmpty() }
-        } else {
-            null
-        }
-
-        return result ?: emptyPaginationResult()
+    ): PaginationResult<Key> = locker.withReadAcquire {
+        getAllWithNextPaging {
+            kvCache.keys(pagination = it)
+        }.filter {
+            kvCache.get(k = it)?.contains(element = v) == true
+        }.paginate(
+            with = pagination,
+            reversed = reversed,
+        )
     }
 
     @OverrideRequireManualInvalidation
@@ -107,22 +114,99 @@ open class DirectFullWriteKeyValuesCacheRepo<Key,Value>(
     scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
     protected val locker: SmartRWLocker = SmartRWLocker(),
 ) : WriteKeyValuesRepo<Key, Value> by parentRepo, DirectFullCacheRepo {
+    /** The write delegate can replace an entire list while publishing only its new values. */
+    private val writer = parentRepo
+
+    /** Replace a cached list under the write lock, evicting keys whose final value disappeared. */
+    private suspend fun storeValues(
+        key: Key,
+        values: List<Value>,
+    ) {
+        if (values.isEmpty()) {
+            kvCache.unset(toUnset = listOf(element = key))
+        } else {
+            kvCache.set(
+                k = key,
+                v = values,
+            )
+        }
+    }
+
+    /** Mirror successful writes directly when the source has no read API to reconcile its notifications. */
+    private suspend fun write(
+        action: suspend WriteKeyValuesRepo<Key, Value>.() -> Unit
+    ) {
+        writer.action()
+        if (writer !is KeyValuesRepo<Key, Value>) {
+            locker.withWriteLock {
+                kvCache.asKeyValuesRepo().action()
+            }
+        }
+    }
+
+    /** Mirror the replacement after success, including empty lists and repeated values. */
+    override suspend fun set(toSet: Map<Key, List<Value>>) {
+        writer.set(toSet = toSet)
+        locker.withWriteLock {
+            toSet.forEach { (key, values) ->
+                storeValues(
+                    key = key,
+                    values = values.toList(),
+                )
+            }
+        }
+    }
+
+    /** Append each occurrence exactly once. */
+    override suspend fun add(toAdd: Map<Key, List<Value>>) = write {
+        add(toAdd = toAdd)
+    }
+
+    /** Remove all listed occurrences from their keys. */
+    override suspend fun remove(toRemove: Map<Key, List<Value>>) = write {
+        remove(toRemove = toRemove)
+    }
+
+    /** Remove all occurrences of [v] without dropping siblings. */
+    override suspend fun removeWithValue(v: Value) = write {
+        removeWithValue(v = v)
+    }
+
+    /** Clear only the requested key. */
+    override suspend fun clear(k: Key) = write {
+        clear(k = k)
+    }
+
+    /** Clear whole lists containing the requested value. */
+    override suspend fun clearWithValue(v: Value) = write {
+        clearWithValue(v = v)
+    }
+
+    /** Delayed events from readable sources must reproduce the current list, including any later writes. */
+    private suspend fun refresh(key: Key) {
+        if (writer !is KeyValuesRepo<Key, Value>) return
+        locker.withWriteLock {
+            storeValues(
+                key = key,
+                values = writer.getAll(k = key),
+            )
+        }
+    }
+
+    /** Reconcile additions and replacements without replaying equal values. */
     protected val onNewJob = parentRepo.onNewValue.onEach {
-        locker.withWriteLock {
-            kvCache.set(
-                it.first,
-                kvCache.get(it.first) ?.plus(it.second) ?: listOf(it.second)
-            )
-        }
-    }.launchIn(scope)
+        refresh(key = it.first)
+    }.launchIn(scope = scope)
+
+    /** A later addition can already have restored a removed value. */
     protected val onRemoveJob = parentRepo.onValueRemoved.onEach {
-        locker.withWriteLock {
-            kvCache.set(
-                it.first,
-                kvCache.get(it.first)?.minus(it.second) ?: return@onEach
-            )
-        }
-    }.launchIn(scope)
+        refresh(key = it.first)
+    }.launchIn(scope = scope)
+
+    /** A replacement can clear a key before publishing its new values. */
+    private val onDataClearedJob = parentRepo.onDataCleared.onEach {
+        refresh(key = it)
+    }.launchIn(scope = scope)
 
     @OverrideRequireManualInvalidation
     override suspend fun invalidate() {
@@ -159,11 +243,25 @@ open class DirectFullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
+    /** Clear entire matching keys, repeating the current page as keys are removed. */
     override suspend fun clearWithValue(v: Value) {
         doAllWithCurrentPaging {
-            keys(v, it).also {
-                remove(it.results.associateWith { listOf(v) })
+            kvsRepo.keys(
+                v = v,
+                pagination = it,
+            ).also { page ->
+                page.results.forEach {
+                    clear(k = it)
+                }
             }
+        }
+    }
+
+    /** Reload the cache after removing [v] so retained siblings and empty keys match the source. */
+    override suspend fun removeWithValue(v: Value) {
+        locker.withWriteLock {
+            kvsRepo.removeWithValue(v = v)
+            kvCache.actualizeAll(parentRepo = kvsRepo)
         }
     }
 
@@ -179,31 +277,34 @@ open class DirectFullKeyValuesCacheRepo<Key,Value>(
         kvCache.actualizeAll(parentRepo, locker = locker)
     }
 
-    override suspend fun set(toSet: Map<Key, List<Value>>) {
-        locker.withWriteLock {
-            kvsRepo.set(toSet)
-            kvCache.set(
-                toSet.filter {
-                    parentRepo.contains(it.key)
-                }
-            )
+    /** Copy the stored lists while holding the write lock, evicting keys cleared by an empty replacement. */
+    private suspend fun refreshKeys(keys: Set<Key>) {
+        keys.forEach { key ->
+            val values = kvsRepo.getAll(k = key)
+            if (values.isEmpty()) {
+                kvCache.unset(toUnset = listOf(element = key))
+            } else {
+                kvCache.set(
+                    k = key,
+                    v = values,
+                )
+            }
         }
     }
 
+    /** Replace cached lists with the complete stored lists, including repeated values. */
+    override suspend fun set(toSet: Map<Key, List<Value>>) {
+        locker.withWriteLock {
+            kvsRepo.set(toSet = toSet)
+            refreshKeys(keys = toSet.keys)
+        }
+    }
+
+    /** Preserve source order and membership for repeated additions and duplicates in a single batch. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         locker.withWriteLock {
-            kvsRepo.add(toAdd)
-            toAdd.forEach {
-                val filtered = it.value.filter { v ->
-                    parentRepo.contains(it.key, v)
-                }.ifEmpty {
-                    return@forEach
-                }
-                kvCache.set(
-                    it.key,
-                    (kvCache.get(it.key) ?: emptyList()) + filtered
-                )
-            }
+            kvsRepo.add(toAdd = toAdd)
+            refreshKeys(keys = toAdd.keys)
         }
     }
 

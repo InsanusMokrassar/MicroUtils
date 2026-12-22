@@ -54,10 +54,24 @@ class ExposedKeyValuesRepoTests : CommonKeyValuesRepoTests() {
 
     override val repoCreator: suspend () -> KeyValuesRepo<String, String> = { Repo(database!!) }
 
+    /** Repeated rows written by set must only contribute one key to the filtered page. */
     @Test
     fun paginatesDistinctKeysWhenMatchingValuesRepeat() = runTest {
         val repo = repoCreator()
-        repo.set(mapOf("first" to listOf("match", "match"), "second" to listOf("match"), "third" to listOf("other")))
+        repo.set(
+            toSet = mapOf(
+                "first" to listOf(
+                    "match",
+                    "match"
+                ),
+                "second" to listOf(element = "match"),
+                "third" to listOf(element = "other")
+            )
+        )
+        assertEquals(
+            expected = 2L,
+            actual = repo.count(k = "first")
+        )
 
         val page = repo.keys("match", Pagination(1, 1))
 

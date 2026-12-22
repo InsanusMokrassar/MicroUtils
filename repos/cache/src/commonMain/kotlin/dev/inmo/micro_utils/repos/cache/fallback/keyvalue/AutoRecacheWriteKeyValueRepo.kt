@@ -6,18 +6,19 @@ import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.FallbackCacheRepo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.distinctUntilChanged
 
 open class AutoRecacheWriteKeyValueRepo<Id, RegisteredObject>(
     protected val originalRepo: WriteKeyValueRepo<Id, RegisteredObject>,
     protected val scope: CoroutineScope,
     protected val kvCache: KeyValueRepo<Id, RegisteredObject> = MapKeyValueRepo()
 ) : WriteKeyValueRepo<Id, RegisteredObject>, FallbackCacheRepo {
+    /** Forward each removal, including repeated removals after a key has been recreated. */
     override val onValueRemoved: Flow<Id>
-        get() = (originalRepo.onValueRemoved).distinctUntilChanged()
+        get() = originalRepo.onValueRemoved
 
+    /** Forward each write, including a repeated value after removal of the key. */
     override val onNewValue: Flow<Pair<Id, RegisteredObject>>
-        get() = (originalRepo.onNewValue).distinctUntilChanged()
+        get() = originalRepo.onNewValue
 
     private val onRemovingUpdatesListeningJob = originalRepo.onValueRemoved.subscribeSafelyWithoutExceptions(scope) {
         kvCache.unset(it)

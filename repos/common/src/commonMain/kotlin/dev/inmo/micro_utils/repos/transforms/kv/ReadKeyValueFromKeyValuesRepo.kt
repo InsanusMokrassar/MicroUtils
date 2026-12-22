@@ -4,13 +4,10 @@ import dev.inmo.micro_utils.pagination.FirstPagePagination
 import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.pagination.PaginationResult
 import dev.inmo.micro_utils.pagination.changeResults
-import dev.inmo.micro_utils.pagination.changeResultsUnchecked
 import dev.inmo.micro_utils.pagination.utils.doForAllWithNextPaging
-import dev.inmo.micro_utils.pagination.utils.optionallyReverse
 import dev.inmo.micro_utils.pagination.utils.paginate
 import dev.inmo.micro_utils.repos.ReadKeyValueRepo
 import dev.inmo.micro_utils.repos.ReadKeyValuesRepo
-import dev.inmo.micro_utils.repos.transforms.kvs.ReadKeyValuesFromKeyValueRepo
 
 /**
  * Adapter that exposes a [ReadKeyValuesRepo] as a [ReadKeyValueRepo] mapping each key to a [List] of values.
@@ -23,7 +20,10 @@ import dev.inmo.micro_utils.repos.transforms.kvs.ReadKeyValuesFromKeyValueRepo
 open class ReadKeyValueFromKeyValuesRepo<Key, Value>(
     private val original: ReadKeyValuesRepo<Key, Value>
 ) : ReadKeyValueRepo<Key, List<Value>> {
-    override suspend fun get(k: Key): List<Value>? = original.getAll(k)
+    /** Return null for a missing key and preserve empty lists stored under existing keys. */
+    override suspend fun get(k: Key): List<Value>? = original.getAll(k = k).takeIf {
+        it.isNotEmpty() || original.contains(k = k)
+    }
 
     override suspend fun values(
         pagination: Pagination,
@@ -49,6 +49,7 @@ open class ReadKeyValueFromKeyValuesRepo<Key, Value>(
 
     override suspend fun getAll(): Map<Key, List<Value>> = original.getAll()
 
+    /** Match the entire list, including order and repeated values, before paginating keys. */
     override suspend fun keys(v: List<Value>, pagination: Pagination, reversed: Boolean): PaginationResult<Key> {
         val keys = mutableSetOf<Key>()
 
@@ -56,20 +57,16 @@ open class ReadKeyValueFromKeyValuesRepo<Key, Value>(
             original.keys(it).also {
                 it.results.forEach {
                     val values = get(it) ?: return@forEach
-                    if (values.containsAll(v) && v.containsAll(values)) {
+                    if (values == v) {
                         keys.add(it)
                     }
                 }
             }
         }
 
-        val paginated = keys.paginate(
-            pagination.optionallyReverse(keys.count(), reversed)
+        return keys.toList().paginate(
+            with = pagination,
+            reversed = reversed
         )
-        return if (reversed) {
-            paginated.changeResultsUnchecked(paginated.results.reversed())
-        } else {
-            paginated
-        }
     }
 }

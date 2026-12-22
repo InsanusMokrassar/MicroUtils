@@ -79,6 +79,7 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValueRepoRoutes (
     }
 }
 
+/** Deserializes keys and values directly from Ktor's decoded query parameters, preserving literal percent escapes. */
 inline fun <reified Key, reified Value> Route.configureReadKeyValueRepoRoutes(
     originalRepo: ReadKeyValueRepo<Key, Value>,
     idsSerializer: DeserializationStrategy<Key>,
@@ -87,10 +88,16 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValueRepoRoutes(
 ) = configureReadKeyValueRepoRoutes(
     originalRepo,
     {
-        serialFormat.decodeFromString(idsSerializer, it.decodeURLQueryComponent())
+        serialFormat.decodeFromString(
+            deserializer = idsSerializer,
+            string = it
+        )
     },
     {
-        serialFormat.decodeFromString(valueSerializer, it.decodeURLQueryComponent())
+        serialFormat.decodeFromString(
+            deserializer = valueSerializer,
+            string = it
+        )
     }
 )
 

@@ -1,6 +1,5 @@
 package dev.inmo.micro_utils.repos
 
-import dev.inmo.micro_utils.common.diff
 import dev.inmo.micro_utils.pagination.*
 import dev.inmo.micro_utils.pagination.utils.doForAllWithNextPaging
 import dev.inmo.micro_utils.pagination.utils.getAllWithNextPaging
@@ -8,7 +7,7 @@ import kotlinx.coroutines.flow.Flow
 
 /**
  * Read part of [KeyValuesRepo] for one-to-many key-value relationships.
- * This repository type allows multiple values to be associated with a single key.
+ * Each key holds a list. Pages and counts include every occurrence, while key queries return each key once.
  *
  * @param Key The type used as the key in all search operations
  * @param Value The type of values associated with keys
@@ -127,21 +126,21 @@ interface WriteKeyValuesRepo<Key, Value> : Repo {
     val onDataCleared: Flow<Key>
 
     /**
-     * Adds values to the specified keys.
+     * Appends all supplied values in order, including repeated values and values already present at the key.
      *
      * @param toAdd A map of keys to lists of values to add
      */
     suspend fun add(toAdd: Map<Key, List<Value>>)
 
     /**
-     * Removes specific values from keys without clearing all data for those keys.
+     * Removes all occurrences of the specified values and deletes keys left without values.
      *
      * @param toRemove A map of keys to lists of values to remove
      */
     suspend fun remove(toRemove: Map<Key, List<Value>>)
 
     /**
-     * Removes a specific value from all keys that contain it, without clearing all data for those keys.
+     * Removes every occurrence of [v] across all keys. Other values survive and empty keys disappear.
      *
      * @param v The value to remove
      */
@@ -155,20 +154,27 @@ interface WriteKeyValuesRepo<Key, Value> : Repo {
     suspend fun clear(k: Key)
     
     /**
-     * Clears a specific value from all keys and removes those keys if they become empty.
+     * Clears every key containing [v], including all other values associated with each matching key.
+     * Use [removeWithValue] to remove only the matching value.
      *
-     * @param v The value to clear
+     * @param v The value that identifies keys to clear
      */
     suspend fun clearWithValue(v: Value)
 
     /**
-     * Sets the values for specified keys, clearing any existing values first.
+     * Replaces each specified list in order, including repeated values. An empty list deletes the key.
      *
      * @param toSet A map of keys to lists of values to set
      */
     suspend fun set(toSet: Map<Key, List<Value>>) {
-        toSet.keys.forEach { key -> clear(key) }
-        add(toSet)
+        toSet.keys.forEach { key ->
+            clear(k = key)
+        }
+        add(
+            toAdd = toSet.filterValues {
+                it.isNotEmpty()
+            }
+        )
     }
 }
 
@@ -178,22 +184,30 @@ interface WriteKeyValuesRepo<Key, Value> : Repo {
 typealias WriteOneToManyKeyValueRepo<Key,Value> = WriteKeyValuesRepo<Key, Value>
 
 /**
- * List-of-pairs overload of [WriteKeyValuesRepo.add].
+ * Appends every list for a key in encounter order, including repeated entries in the batch.
  *
  * @param keysAndValues List of key to list-of-values pairs to add
  */
 suspend inline fun <Key, Value, REPO : WriteKeyValuesRepo<Key, Value>> REPO.add(
     keysAndValues: List<Pair<Key, List<Value>>>
-) = add(keysAndValues.toMap())
+) = add(
+    toAdd = keysAndValues.groupBy {
+        it.first
+    }.mapValues { (_, entries) ->
+        entries.flatMap {
+            it.second
+        }
+    }
+)
 
 /**
- * Vararg overload of [WriteKeyValuesRepo.add].
+ * Appends all lists in order when the same key occurs more than once.
  *
  * @param keysAndValues Key to list-of-values pairs to add
  */
 suspend inline fun <Key, Value, REPO : WriteKeyValuesRepo<Key, Value>> REPO.add(
     vararg keysAndValues: Pair<Key, List<Value>>
-) = add(keysAndValues.toMap())
+) = add(keysAndValues = keysAndValues.asList())
 
 /**
  * Single-key overload of [WriteKeyValuesRepo.add] accepting a list of values.
@@ -261,12 +275,15 @@ suspend inline fun <Key, Value> WriteKeyValuesRepo<Key, Value>.set(
  * @param Value The type of values associated with keys
  */
 interface KeyValuesRepo<Key, Value> : ReadKeyValuesRepo<Key, Value>, WriteKeyValuesRepo<Key, Value> {
+    /** Clear whole matching keys, revisiting the same page as the result set shrinks. */
     override suspend fun clearWithValue(v: Value) {
         doWithPagination {
-            val keysResult = keys(v, it)
-
-            if (keysResult.results.isNotEmpty()) {
-                remove(keysResult.results.map { it to listOf(v) })
+            val keysResult = keys(
+                v = v,
+                pagination = it
+            )
+            keysResult.results.forEach { key ->
+                clear(k = key)
             }
 
             keysResult.currentPageIfNotEmpty()
@@ -288,12 +305,13 @@ interface KeyValuesRepo<Key, Value> : ReadKeyValuesRepo<Key, Value>, WriteKeyVal
         remove(toRemove)
     }
 
+    /** Compare complete lists so a change in order or the number of equal values triggers replacement. */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
-        toSet.forEach { (k, v) ->
-            val diff = getAll(k).diff(v)
-            remove(k, diff.removed.map { it.value })
-            add(k, diff.added.map { it.value })
-        }
+        super<WriteKeyValuesRepo>.set(
+            toSet = toSet.filter { (key, values) ->
+                if (values.isEmpty()) contains(k = key) else getAll(k = key) != values
+            }
+        )
     }
 }
 typealias OneToManyKeyValueRepo<Key,Value> = KeyValuesRepo<Key, Value>
@@ -314,22 +332,30 @@ class DelegateBasedKeyValuesRepo<Key, Value>(
     WriteKeyValuesRepo<Key, Value> by writeDelegate
 
 /**
- * List-of-pairs overload of [WriteKeyValuesRepo.remove].
+ * Removes values from every list supplied for the same key in a batch.
  *
  * @param keysAndValues List of key to list-of-values pairs to remove
  */
 suspend inline fun <Key, Value> WriteKeyValuesRepo<Key, Value>.remove(
     keysAndValues: List<Pair<Key, List<Value>>>
-) = remove(keysAndValues.toMap())
+) = remove(
+    toRemove = keysAndValues.groupBy {
+        it.first
+    }.mapValues { (_, entries) ->
+        entries.flatMap {
+            it.second
+        }
+    }
+)
 
 /**
- * Vararg overload of [WriteKeyValuesRepo.remove].
+ * Removes values from all supplied lists, including entries with repeated keys.
  *
  * @param keysAndValues Key to list-of-values pairs to remove
  */
 suspend inline fun <Key, Value> WriteKeyValuesRepo<Key, Value>.remove(
     vararg keysAndValues: Pair<Key, List<Value>>
-) = remove(keysAndValues.toMap())
+) = remove(keysAndValues = keysAndValues.asList())
 
 /**
  * Single-key overload of [WriteKeyValuesRepo.remove] accepting a list of values.

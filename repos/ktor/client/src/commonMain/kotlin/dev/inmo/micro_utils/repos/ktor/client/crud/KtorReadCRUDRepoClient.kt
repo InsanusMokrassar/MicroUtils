@@ -9,6 +9,7 @@ import dev.inmo.micro_utils.repos.ktor.common.getAllRoute
 import dev.inmo.micro_utils.repos.ktor.common.idParameterName
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.request.get
 import io.ktor.http.*
 import io.ktor.util.reflect.TypeInfo
@@ -36,6 +37,7 @@ class KtorReadCRUDRepoClient<ObjectType, IdType> (
         contentType(contentType)
     }.body(paginationIdType)
 
+    /** Returns null for HTTP 204 and rejects HTTP errors before deserializing the object. */
     override suspend fun getById(id: IdType): ObjectType? = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -45,8 +47,11 @@ class KtorReadCRUDRepoClient<ObjectType, IdType> (
             )
         )
     ) {
+        expectSuccess = true
         contentType(contentType)
-    }.takeIf { it.status != HttpStatusCode.NoContent } ?.body<ObjectType>(objectType)
+    }.takeIf {
+        it.status != HttpStatusCode.NoContent
+    }?.body<ObjectType>(objectType)
 
     override suspend fun contains(id: IdType): Boolean = httpClient.get(
         buildStandardUrl(
@@ -79,7 +84,8 @@ class KtorReadCRUDRepoClient<ObjectType, IdType> (
     }.body()
 }
 
-inline fun <reified ObjectType, IdType> KtorReadCRUDRepoClient(
+/** Retains both response types for decoding object pages, ID pages and maps keyed by [IdType]. */
+inline fun <reified ObjectType, reified IdType> KtorReadCRUDRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
     contentType: ContentType,
@@ -95,17 +101,22 @@ inline fun <reified ObjectType, IdType> KtorReadCRUDRepoClient(
     idSerializer
 )
 
-inline fun <reified ObjectType, IdType> KtorReadCRUDRepoClient(
+/** Escapes serialized IDs as query parameters and preserves [IdType] for response deserialization. */
+inline fun <reified ObjectType, reified IdType> KtorReadCRUDRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
     idsSerializer: KSerializer<IdType>,
     serialFormat: StringFormat,
     contentType: ContentType,
 ) = KtorReadCRUDRepoClient<ObjectType, IdType>(baseUrl, httpClient, contentType) {
-    serialFormat.encodeToString(idsSerializer, it)
+    serialFormat.encodeToString(
+        serializer = idsSerializer,
+        value = it
+    ).encodeURLParameter()
 }
 
-inline fun <reified ObjectType, IdType> KtorReadCRUDRepoClient(
+/** Encodes binary IDs as hexadecimal strings and preserves [IdType] for response deserialization. */
+inline fun <reified ObjectType, reified IdType> KtorReadCRUDRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
     idsSerializer: KSerializer<IdType>,

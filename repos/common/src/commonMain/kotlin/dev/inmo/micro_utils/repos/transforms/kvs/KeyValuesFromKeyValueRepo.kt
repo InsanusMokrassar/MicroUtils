@@ -1,6 +1,5 @@
 package dev.inmo.micro_utils.repos.transforms.kvs
 
-import dev.inmo.micro_utils.pagination.FirstPagePagination
 import dev.inmo.micro_utils.pagination.utils.doForAllWithNextPaging
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.KeyValuesRepo
@@ -33,10 +32,11 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
     override val onValueRemoved: Flow<Pair<Key, Value>> = _onValueRemoved.asSharedFlow()
     override val onDataCleared: Flow<Key> = original.onValueRemoved
 
+    /** Scan the underlying keys, including when all stored collections are empty. */
     override suspend fun clearWithValue(v: Value) {
         val keys = mutableSetOf<Key>()
 
-        doForAllWithNextPaging(FirstPagePagination(count().toInt())) {
+        doForAllWithNextPaging {
             original.keys(it).also {
                 it.results.forEach {
                     if (contains(it, v)) {
@@ -53,22 +53,28 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
         original.unset(k)
     }
 
+    /** Emit only the pairs that actually existed before the successful update. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
+        val removed = mutableListOf<Pair<Key, Value>>()
         original.set(
-            toRemove.mapNotNull { (k, removing) ->
-                val exists = original.get(k) ?: return@mapNotNull null
-                k to listToValuesIterable(exists - removing).also {
-                    if (it.firstOrNull() == null) {
-                        original.unset(k)
-                        return@mapNotNull null
-                    }
+            toSet = toRemove.mapNotNull { (k, removing) ->
+                val exists = original.get(k = k) ?: return@mapNotNull null
+                val (matching, remaining) = exists.partition {
+                    it in removing
                 }
+                if (matching.isEmpty()) return@mapNotNull null
+                matching.mapTo(destination = removed) {
+                    k to it
+                }
+                if (remaining.isEmpty()) {
+                    original.unset(k)
+                    return@mapNotNull null
+                }
+                k to listToValuesIterable(remaining)
             }.toMap()
         )
-        toRemove.forEach { (k, v) ->
-            v.forEach {
-                _onValueRemoved.emit(k to it)
-            }
+        removed.forEach {
+            _onValueRemoved.emit(value = it)
         }
     }
 
@@ -90,17 +96,24 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
         remove(toRemove)
     }
 
+    /** Append the full list and report occurrences retained by the backing collection, including repeats for lists. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
+        val added = mutableListOf<Pair<Key, Value>>()
         original.set(
-            toAdd.mapNotNull { (k, adding) ->
-                val exists = original.get(k) ?: emptyList()
-                k to listToValuesIterable(exists + adding)
+            toSet = toAdd.mapNotNull { (k, adding) ->
+                if (adding.isEmpty()) return@mapNotNull null
+                val previous = original.get(k = k)?.toList().orEmpty()
+                val stored = listToValuesIterable(previous + adding)
+                val appended = stored.drop(n = previous.size)
+                if (appended.isEmpty()) return@mapNotNull null
+                appended.mapTo(destination = added) {
+                    k to it
+                }
+                k to stored
             }.toMap()
         )
-        toAdd.forEach { (k, v) ->
-            v.forEach {
-                _onNewValue.emit(k to it)
-            }
+        added.forEach {
+            _onNewValue.emit(value = it)
         }
     }
 

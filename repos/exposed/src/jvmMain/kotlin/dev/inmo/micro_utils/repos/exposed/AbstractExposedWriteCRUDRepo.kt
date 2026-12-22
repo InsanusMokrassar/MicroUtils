@@ -124,11 +124,21 @@ abstract class AbstractExposedWriteCRUDRepo<ObjectType, IdType, InputValueType>(
             }
         }
     }
+
+    /** Apply the whole batch and forward only the final successful result of each ID to the hook and flow. */
     override suspend fun update(values: List<UpdatedValuePair<IdType, InputValueType>>): List<ObjectType> {
         onBeforeUpdate(values)
         return (
             transaction(db = database) {
-                values.mapNotNull { (id, value) -> value to (updateWithoutNotification(id, value) ?: return@mapNotNull null) }
+                val updated = mutableMapOf<IdType, Pair<InputValueType, ObjectType>>()
+                values.forEach { (id, value) ->
+                    val result = updateWithoutNotification(
+                        id = id,
+                        value = value
+                    ) ?: return@forEach
+                    updated[id] = value to result
+                }
+                updated.values.toList()
             }
         ).let {
             onAfterUpdate(it)
@@ -137,16 +147,22 @@ abstract class AbstractExposedWriteCRUDRepo<ObjectType, IdType, InputValueType>(
         }
     }
     protected open suspend fun onBeforeDelete(ids: List<IdType>) {}
+    /** Publish each deleted ID once, after committing the deletion of existing rows. */
     override suspend fun deleteById(ids: List<IdType>) {
         onBeforeDelete(ids)
         transaction(db = database) {
-            val deleted = deleteWhere { selectByIds(ids) }
-            if (deleted == ids.size) {
-                ids
-            } else {
-                ids.filter {
-                    selectAll().where { selectById(it) }.limit(1).none()
+            val existing = selectAll().where {
+                selectByIds(ids)
+            }.mapTo(destination = mutableSetOf()) {
+                it.asId
+            }
+            if (existing.isNotEmpty()) {
+                deleteWhere {
+                    selectByIds(existing.toList())
                 }
+            }
+            ids.distinct().filter {
+                it in existing
             }
         }.forEach {
             _deletedObjectsIdsFlow.emit(it)

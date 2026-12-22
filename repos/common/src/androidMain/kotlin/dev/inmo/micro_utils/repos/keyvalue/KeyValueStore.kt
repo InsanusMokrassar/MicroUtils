@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import dev.inmo.micro_utils.pagination.*
 import dev.inmo.micro_utils.pagination.utils.paginate
-import dev.inmo.micro_utils.pagination.utils.reverse
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.pagination.maxPagePagination
 import kotlinx.coroutines.flow.*
@@ -52,9 +51,14 @@ class KeyValueStore<T : Any> internal constructor (
         }
     }
 
+    /** Updates the cached entry for [key] or invalidates the cache on a clear notification. */
     override fun onSharedPreferenceChanged(sp: SharedPreferences?, key: String?) {
         sp ?: return
-        key ?: return
+        if (key == null) {
+            cachedData?.clear()
+            return
+        }
+
         val value = sp.all[key]
         cachedData ?: return
         if (value != null) {
@@ -69,40 +73,38 @@ class KeyValueStore<T : Any> internal constructor (
         return (cachedData ?. get(k) ?: sharedPreferences.all[k]) as? T
     }
 
-    override suspend fun values(pagination: Pagination, reversed: Boolean): PaginationResult<T> {
-        val resultPagination = if (reversed) pagination.reverse(count()) else pagination
-        return sharedPreferences.all.values.paginate(
-            resultPagination
-        ).let {
-            it.changeResultsUnchecked(
-                it.results.map {
-                    @Suppress("UNCHECKED_CAST")
-                    it as T
-                }.let { if (reversed) it.reversed() else it }
-            )
-        }
+    /** Page values in the same preference-key order in both directions. */
+    override suspend fun values(
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<T> {
+        return getAll().toSortedMap().values.toList().paginate(
+            with = pagination,
+            reversed = reversed
+        )
     }
 
-    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<String> {
-        val resultPagination = if (reversed) pagination.reverse(count()) else pagination
-        return sharedPreferences.all.keys.paginate(
-            resultPagination
-        ).let {
-            it.changeResultsUnchecked(
-                it.results.let { if (reversed) it.reversed() else it }
-            )
-        }
-    }
+    /** Reverse sorted keys before applying the requested page offset. */
+    override suspend fun keys(
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<String> = sharedPreferences.all.keys.sorted().paginate(
+        with = pagination,
+        reversed = reversed
+    )
 
-    override suspend fun keys(v: T, pagination: Pagination, reversed: Boolean): PaginationResult<String> {
-        val resultPagination = if (reversed) pagination.reverse(count()) else pagination
-        return sharedPreferences.all.mapNotNull { (k, value) -> if (value == v) k else null }.paginate(
-            resultPagination
-        ).let {
-            it.changeResultsUnchecked(
-                it.results.let { if (reversed) it.reversed() else it }
-            )
-        }
+    /** Applies ordering and pagination to the keys containing [v], preserving the requested page. */
+    override suspend fun keys(
+        v: T,
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<String> {
+        return sharedPreferences.all.mapNotNull { (k, value) ->
+            if (value == v) k else null
+        }.sorted().paginate(
+            with = pagination,
+            reversed = reversed
+        )
     }
 
     override suspend fun contains(key: String): Boolean = sharedPreferences.contains(key)
@@ -162,6 +164,7 @@ class KeyValueStore<T : Any> internal constructor (
         }
     }
 
+    /** Invalidates cached values after a successful clear, even on Android versions without clear notifications. */
     override suspend fun clear() {
         val keys = mutableSetOf<String>()
         doWithPagination(maxPagePagination()) {
@@ -174,6 +177,7 @@ class KeyValueStore<T : Any> internal constructor (
         }.commit()
 
         if (success) {
+            cachedData?.clear()
             keys.forEach {
                 _onValueRemovedFlow.emit(it)
             }

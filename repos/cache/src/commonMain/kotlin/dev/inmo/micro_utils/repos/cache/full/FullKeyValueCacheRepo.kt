@@ -20,6 +20,9 @@ open class FullReadKeyValueCacheRepo<Key,Value>(
     protected val kvCache: KeyValueRepo<Key, Value>,
     protected val locker: SmartRWLocker = SmartRWLocker()
 ) : ReadKeyValueRepo<Key, Value>, FullCacheRepo {
+    /** Guarded by [locker]. Single-key reads can populate the cache before a full snapshot arrives. */
+    private var snapshotLoaded = false
+
     protected suspend inline fun <T> doOrTakeAndActualize(
         action: KeyValueRepo<Key, Value>.() -> Optional<T>,
         actionElse: ReadKeyValueRepo<Key, Value>.() -> T,
@@ -41,8 +44,16 @@ open class FullReadKeyValueCacheRepo<Key,Value>(
         actionElse = actionElse,
         actualize = { locker.withWriteLock { actualize(it) } }
     )
+
+    /** Publish the completeness flag together with the replacement data under the write lock. */
     protected open suspend fun actualizeAll() {
-        kvCache.actualizeAll(parentRepo, locker)
+        val snapshot = parentRepo.getAll()
+        locker.withWriteLock {
+            kvCache.actualizeAll {
+                snapshot
+            }
+            snapshotLoaded = true
+        }
     }
 
     override suspend fun get(k: Key): Value? = doOrTakeAndActualizeWithWriteLock(
@@ -51,17 +62,36 @@ open class FullReadKeyValueCacheRepo<Key,Value>(
         { kvCache.set(k, it ?: return@doOrTakeAndActualizeWithWriteLock) }
     )
 
-    override suspend fun values(pagination: Pagination, reversed: Boolean): PaginationResult<Value> = doOrTakeAndActualize(
-        { values(pagination, reversed).takeIf { it.results.isNotEmpty() }.optionalOrAbsentIfNull },
-        { values(pagination, reversed) },
-        { if (it.results.isNotEmpty()) actualizeAll() }
+    /** Read a complete page from the source until a full snapshot is available. */
+    override suspend fun values(
+        pagination: Pagination,
+        reversed: Boolean,
+    ): PaginationResult<Value> = doOrTakeAndActualize(
+        action = {
+            if (snapshotLoaded) {
+                values(
+                    pagination = pagination,
+                    reversed = reversed,
+                ).optional
+            } else {
+                Optional.absent()
+            }
+        },
+        actionElse = {
+            values(
+                pagination = pagination,
+                reversed = reversed,
+            )
+        },
+        actualize = {
+            if (it.results.isNotEmpty()) actualizeAll()
+        },
     )
 
-    override suspend fun count(): Long = doOrTakeAndActualize(
-        { count().takeIf { it != 0L }.optionalOrAbsentIfNull },
-        { count() },
-        { if (it != 0L) actualizeAll() }
-    )
+    /** Count source records until a complete snapshot has populated the cache. */
+    override suspend fun count(): Long = locker.withReadAcquire {
+        if (snapshotLoaded) kvCache.count() else parentRepo.count()
+    }
 
     override suspend fun contains(key: Key): Boolean = doOrTakeAndActualizeWithWriteLock(
         { contains(key).takeIf { it }.optionalOrAbsentIfNull },
@@ -69,22 +99,75 @@ open class FullReadKeyValueCacheRepo<Key,Value>(
         { if (it) parentRepo.get(key) ?.also { kvCache.set(key, it) } }
     )
 
+    /** Replace any partially cached records on the first full read, including an empty snapshot. */
     override suspend fun getAll(): Map<Key, Value> = doOrTakeAndActualizeWithWriteLock(
-        { getAll().takeIf { it.isNotEmpty() }.optionalOrAbsentIfNull },
-        { getAll() },
-        { kvCache.actualizeAll(clearMode = ActualizeAllClearMode.BeforeSet) { it } }
+        action = {
+            if (snapshotLoaded) getAll().optional else Optional.absent()
+        },
+        actionElse = {
+            getAll()
+        },
+        actualize = { snapshot ->
+            kvCache.actualizeAll(clearMode = ActualizeAllClearMode.BeforeSet) {
+                snapshot
+            }
+            snapshotLoaded = true
+        },
     )
 
-    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<Key> = doOrTakeAndActualize(
-        { keys(pagination, reversed).takeIf { it.results.isNotEmpty() }.optionalOrAbsentIfNull },
-        { keys(pagination, reversed) },
-        { if (it.results.isNotEmpty()) actualizeAll() }
+    /** Read a complete page from the source until a full snapshot is available. */
+    override suspend fun keys(
+        pagination: Pagination,
+        reversed: Boolean,
+    ): PaginationResult<Key> = doOrTakeAndActualize(
+        action = {
+            if (snapshotLoaded) {
+                keys(
+                    pagination = pagination,
+                    reversed = reversed,
+                ).optional
+            } else {
+                Optional.absent()
+            }
+        },
+        actionElse = {
+            keys(
+                pagination = pagination,
+                reversed = reversed,
+            )
+        },
+        actualize = {
+            if (it.results.isNotEmpty()) actualizeAll()
+        },
     )
 
-    override suspend fun keys(v: Value, pagination: Pagination, reversed: Boolean): PaginationResult<Key> = doOrTakeAndActualize(
-        { keys(v, pagination, reversed).takeIf { it.results.isNotEmpty() }.optionalOrAbsentIfNull },
-        { parentRepo.keys(v, pagination, reversed) },
-        { if (it.results.isNotEmpty()) actualizeAll() }
+    /** Read a complete page from the source until a full snapshot is available. */
+    override suspend fun keys(
+        v: Value,
+        pagination: Pagination,
+        reversed: Boolean,
+    ): PaginationResult<Key> = doOrTakeAndActualize(
+        action = {
+            if (snapshotLoaded) {
+                keys(
+                    v = v,
+                    pagination = pagination,
+                    reversed = reversed,
+                ).optional
+            } else {
+                Optional.absent()
+            }
+        },
+        actionElse = {
+            keys(
+                v = v,
+                pagination = pagination,
+                reversed = reversed,
+            )
+        },
+        actualize = {
+            if (it.results.isNotEmpty()) actualizeAll()
+        },
     )
 
     @OverrideRequireManualInvalidation
@@ -153,7 +236,13 @@ open class FullKeyValueCacheRepo<Key,Value>(
         }
     }
 
-    override suspend fun unsetWithValues(toUnset: List<Value>) = kvRepo.unsetWithValues(toUnset)
+    /** Remove matching entries from the source and cache before allowing another read. */
+    override suspend fun unsetWithValues(toUnset: List<Value>) {
+        locker.withWriteLock {
+            kvRepo.unsetWithValues(toUnset = toUnset)
+            kvCache.unsetWithValues(toUnset = toUnset)
+        }
+    }
 
     protected open suspend fun initialInvalidate() {
         try {

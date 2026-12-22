@@ -42,8 +42,8 @@ inline fun <T> doForAllWithNextPaging(
 }
 
 /**
- * Executes [block] for each page in a paginated sequence, automatically moving to the next page
- * until an empty page or the last page is reached. Uses current page pagination logic.
+ * Repeats the same page until the result is empty or the last page is reached.
+ * [block] must consume the returned items so subsequent items move into the same page.
  *
  * @param T The type of items in each page
  * @param initialPagination The pagination to start with. Defaults to [FirstPagePagination]
@@ -54,9 +54,11 @@ inline fun <T> doAllWithCurrentPaging(
     block: (Pagination) -> PaginationResult<T>
 ) {
     doForAll(
-        initialPagination,
-        { it.nextPageIfNotEmptyOrLastPage() },
-        block
+        initialPagination = initialPagination,
+        paginationMapper = {
+            it.currentPageIfNotEmptyOrLastPage()
+        },
+        block = block
     )
 }
 

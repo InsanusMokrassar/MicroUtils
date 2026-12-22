@@ -13,8 +13,11 @@ class InMemoryDefaultStatesManagerRepo<T : State>(
         map[state.context] = state
     }
 
+    /** Ignore stale removal requests after a new state has occupied the same context. */
     override suspend fun removeState(state: T) {
-        map.remove(state.context)
+        if (map[state.context] == state) {
+            map.remove(key = state.context)
+        }
     }
 
     override suspend fun getStates(): List<T> = map.values.toList()
