@@ -43,7 +43,7 @@
         </button>
         <div class="navigation-controls--break ui-kit_mobile-only"></div>
         <div class="library-version" id="library-version">
-0.33.2        </div>
+0.33.3        </div>
         <div class="navigation-controls">
         <ul class="filter-section filter-section_loading" id="filter-section" aria-label="Target filter">
                 <button class="platform-tag platform-selector jvm-like" data-active="" aria-pressed="true"
@@ -739,6 +739,21 @@
               <div>
                 <div class="title">
                   <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">suspend </span><span class="token keyword">fun </span><span class="token operator">&lt;</span><a href="do-outside-of-coroutine.html">T</a><span class="token operator">&gt; </span><a href="do-outside-of-coroutine.html"><span class="token function">doOutsideOfCoroutine</span></a><span class="token punctuation">(</span><span class="parameters "><span class="parameter ">block<span class="token operator">: </span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator"> -&gt; </span><a href="do-outside-of-coroutine.html">T</a></span></span><span class="token punctuation">)</span><span class="token operator">: </span><a href="do-outside-of-coroutine.html">T</a></div><div class="brief "><p class="paragraph">Call this method in case you need to do something in common thread (like reading of file in JVM)</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="1518712863%2FFunctions%2F-1457309097" anchor-label="doWithoutCancellation" id="1518712863%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="do-without-cancellation.html"><span>do</span><wbr></wbr><span>Without</span><wbr></wbr><span><span>Cancellation</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="1518712863%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">inline suspend </span><span class="token keyword">fun </span><span class="token operator">&lt;</span><a href="do-without-cancellation.html">T</a><span class="token operator">&gt; </span><a href="do-without-cancellation.html"><span class="token function">doWithoutCancellation</span></a><span class="token punctuation">(</span><span class="parameters "><span class="parameter "><span class="token keyword">noinline </span>block<span class="token operator">: </span><span class="token keyword">suspend </span><span data-unresolved-link="kotlinx.coroutines/CoroutineScope///PointingToDeclaration/">CoroutineScope</span><span class="token punctuation">.</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator"> -&gt; </span><a href="do-without-cancellation.html">T</a></span></span><span class="token punctuation">)</span><span class="token operator">: </span><a href="do-without-cancellation.html">T</a></div><div class="brief "><p class="paragraph">Executes <a href="do-without-cancellation.html">block</a> with <span data-unresolved-link="kotlinx.coroutines/NonCancellable///PointingToDeclaration/">NonCancellable</span>, preventing cancellation of the calling coroutine from cancelling <a href="do-without-cancellation.html">block</a>. Cancellation of the calling coroutine remains in effect after <a href="do-without-cancellation.html">block</a> completes.</p></div></div></div>
                 </div>
               </div>
             </div>
