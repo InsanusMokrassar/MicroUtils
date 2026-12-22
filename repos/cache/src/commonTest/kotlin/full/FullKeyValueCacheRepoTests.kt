@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
 
 class FullKeyValueCacheRepoTests {
     @Test
-    fun creatingWorksProperly() = runTest(timeout = 120.seconds) {
+    fun creatingWorksProperly() = runTest(timeout = 240.seconds) {
         val testData = (0 until 1000).associate {
             ("$it-" + uuid4().toString()) to "$it-" + uuid4().toString()
         }

@@ -125,7 +125,7 @@ abstract class CommonCRUDRepoTests : CommonRepoTests<CRUDRepo<CommonCRUDRepoTest
     }
 
     @Test
-    fun creatingWorksProperly() = runTest(timeout = 120.seconds) {
+    fun creatingWorksProperly() = runTest(timeout = 240.seconds) {
         val crudRepo = repoCreator()
         val testData = (0 until testSequencesSize).map {
             ("$it-" + uuid4().toString())

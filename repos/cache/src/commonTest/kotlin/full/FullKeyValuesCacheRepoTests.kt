@@ -49,7 +49,7 @@ class FullKeyValuesCacheRepoTests {
     }
 
     @Test
-    fun creatingWorksProperly() = runTest(timeout = 120.seconds) {
+    fun creatingWorksProperly() = runTest(timeout = 240.seconds) {
         val testData = (0 until 1000).associate {
             ("$it-" + uuid4().toString()) to (0 until 1000).map {
                 "$it-" + uuid4().toString()

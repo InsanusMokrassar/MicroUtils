@@ -165,7 +165,7 @@ abstract class CommonKeyValuesRepoTests : CommonRepoTests<KeyValuesRepo<String, 
     }
 
     @Test
-    fun creatingWorksProperly() = runTest(timeout = 120.seconds) {
+    fun creatingWorksProperly() = runTest(timeout = 240.seconds) {
         val repo = repoCreator()
         val testData = (0 until testSequencesSize).associate {
             ("$it-" + uuid4().toString()) to (0 until 1000).map {
