@@ -15,6 +15,16 @@ import dev.inmo.micro_utils.repos.cache.util.actualizeAll
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 
+/**
+ * Caches records individually while routing counts and pages to the source until a complete
+ * snapshot has been recorded. Reading the full map, requesting a non-empty source page or
+ * calling [invalidate] can populate the snapshot.
+ *
+ * @param parentRepo Supplies missing records and complete snapshots.
+ * @param kvCache Stores records by ID and must retain all entries between refreshes.
+ * @param locker Protects cached entries and the flag that enables local collection queries.
+ * @param idGetter Extracts the stored ID from an object returned by the source.
+ */
 open class FullReadCRUDCacheRepo<ObjectType, IdType>(
     protected val parentRepo: ReadCRUDRepo<ObjectType, IdType>,
     protected val kvCache: KeyValueRepo<IdType, ObjectType>,
@@ -24,6 +34,12 @@ open class FullReadCRUDCacheRepo<ObjectType, IdType>(
     /** Guarded by [locker]. Single-key reads can populate the cache before a full snapshot arrives. */
     private var snapshotLoaded = false
 
+    /**
+     * Try [action] under a read permit. When it returns an absent result, release the permit,
+     * run [actionElse] against the source and pass its result to [actualize] for caching.
+     *
+     * @return The first present cache result or the source result after the refresh completes.
+     */
     protected suspend inline fun <T> doOrTakeAndActualize(
         action: KeyValueRepo<IdType, ObjectType>.() -> Optional<T>,
         actionElse: ReadCRUDRepo<ObjectType, IdType>.() -> T,
@@ -36,6 +52,7 @@ open class FullReadCRUDCacheRepo<ObjectType, IdType>(
             kvCache.actualize(it)
         }
     }
+    /** Use [doOrTakeAndActualize] and hold the write lock only for [actualize] after a cache miss. */
     protected suspend inline fun <T> doOrTakeAndActualizeWithWriteLock(
         action: KeyValueRepo<IdType, ObjectType>.() -> Optional<T>,
         actionElse: ReadCRUDRepo<ObjectType, IdType>.() -> T,
@@ -46,6 +63,7 @@ open class FullReadCRUDCacheRepo<ObjectType, IdType>(
         actualize = { locker.withWriteLock { actualize(it) } }
     )
 
+    /** Load the source map outside the lock, then replace the cache and mark the snapshot complete together. */
     protected open suspend fun actualizeAll() {
         val snapshot = parentRepo.getAll()
         locker.withWriteLock {
@@ -56,28 +74,33 @@ open class FullReadCRUDCacheRepo<ObjectType, IdType>(
         }
     }
 
+    /** Page cached records after a full load. A non-empty source page triggers a separate full refresh. */
     override suspend fun getByPagination(pagination: Pagination): PaginationResult<ObjectType> = doOrTakeAndActualize(
         { if (snapshotLoaded) values(pagination).optional else Optional.absent() },
         { getByPagination(pagination) },
         { if (it.results.isNotEmpty()) actualizeAll() }
     )
 
+    /** Page cached IDs once the snapshot is complete. Otherwise load the snapshot after a non-empty ID page. */
     override suspend fun getIdsByPagination(pagination: Pagination): PaginationResult<IdType> = doOrTakeAndActualize(
         { if (snapshotLoaded) keys(pagination).optional else Optional.absent() },
         { getIdsByPagination(pagination) },
         { if (it.results.isNotEmpty()) actualizeAll() }
     )
 
+    /** Use the source count until a complete snapshot is available, then count cached IDs. */
     override suspend fun count(): Long = locker.withReadAcquire {
         if (snapshotLoaded) kvCache.count() else parentRepo.count()
     }
 
+    /** Check the source on a local miss and load the matching object when the ID is present. */
     override suspend fun contains(id: IdType): Boolean = doOrTakeAndActualizeWithWriteLock(
         { contains(id).takeIf { it }.optionalOrAbsentIfNull },
         { contains(id) },
         { if (it) parentRepo.getById(id) ?.let { kvCache.set(id, it) } }
     )
 
+    /** Replace a partial cache with the full source map, including an empty map, and reuse that snapshot. */
     override suspend fun getAll(): Map<IdType, ObjectType> = doOrTakeAndActualizeWithWriteLock(
         { if (snapshotLoaded) getAll().optional else Optional.absent() },
         { getAll() },
@@ -87,23 +110,39 @@ open class FullReadCRUDCacheRepo<ObjectType, IdType>(
         }
     )
 
+    /** Use a cached object or load it from the source and cache it under the ID returned by [idGetter]. */
     override suspend fun getById(id: IdType): ObjectType? = doOrTakeAndActualizeWithWriteLock(
         { get(id) ?.optional ?: Optional.absent() },
         { getById(id) },
         { it ?.let { kvCache.set(idGetter(it), it) } }
     )
 
+    /** Replace the cache from the source and enable local counts and pagination. */
     override suspend fun invalidate() {
         actualizeAll()
     }
 }
 
+/** Create a [FullReadCRUDCacheRepo] that loads its snapshot on demand into [kvCache]. */
 fun <ObjectType, IdType> ReadCRUDRepo<ObjectType, IdType>.cached(
     kvCache: KeyValueRepo<IdType, ObjectType>,
     locker: SmartRWLocker = SmartRWLocker(),
     idGetter: (ObjectType) -> IdType
 ) = FullReadCRUDCacheRepo(this, kvCache, locker, idGetter)
 
+/**
+ * Combines [FullReadCRUDCacheRepo] with [WriteCRUDCacheRepo] so writes update cached objects
+ * directly and through source notifications. Unless skipped, the initial refresh runs in the
+ * background. When it starts with the write lock held it seeds individual records without
+ * marking the snapshot complete for collection queries.
+ *
+ * @param crudRepo Source for snapshots, writes and object change events.
+ * @param kvCache Storage for every record, keyed by ID.
+ * @param scope Owns the initial refresh and subscriptions to source changes.
+ * @param skipStartInvalidate Skip the initial refresh and keep the existing cache contents.
+ * @param locker Shared lock. The constructor default blocks readers during the initial refresh.
+ * @param idGetter Extracts the ID assigned to each stored record.
+ */
 open class FullCRUDCacheRepo<ObjectType, IdType, InputValueType>(
     protected val crudRepo: CRUDRepo<ObjectType, IdType, InputValueType>,
     kvCache: KeyValueRepo<IdType, ObjectType>,
@@ -137,6 +176,10 @@ open class FullCRUDCacheRepo<ObjectType, IdType, InputValueType>(
         }
     }
 
+    /**
+     * Load all source entries with the startup write lock already held. Release it in `finally`
+     * so a failed load also lets waiting readers and writers proceed.
+     */
     protected open suspend fun initialInvalidate() {
         try {
             kvCache.actualizeAll(crudRepo, locker = null)
@@ -144,12 +187,17 @@ open class FullCRUDCacheRepo<ObjectType, IdType, InputValueType>(
             locker.unlockWrite()
         }
     }
+    /** Reload all records and enable local collection queries under the shared lock. */
     @OverrideRequireManualInvalidation
     override suspend fun invalidate() {
         actualizeAll()
     }
 }
 
+/**
+ * Create a [FullCRUDCacheRepo] and schedule a refresh in [scope] unless [skipStartInvalidate]
+ * is set. The factory's default [locker] allows reads while the snapshot is loading.
+ */
 fun <ObjectType, IdType, InputType> CRUDRepo<ObjectType, IdType, InputType>.fullyCached(
     kvCache: KeyValueRepo<IdType, ObjectType> = MapKeyValueRepo(),
     scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
@@ -158,6 +206,7 @@ fun <ObjectType, IdType, InputType> CRUDRepo<ObjectType, IdType, InputType>.full
     idGetter: (ObjectType) -> IdType
 ) = FullCRUDCacheRepo(this, kvCache, scope, skipStartInvalidate, locker, idGetter)
 
+/** Forward to [fullyCached] with the same storage, refresh options and ID extractor. */
 @Deprecated("Renamed", ReplaceWith("this.fullyCached(kvCache, scope, idGetter)", "dev.inmo.micro_utils.repos.cache.full.fullyCached"))
 fun <ObjectType, IdType, InputType> CRUDRepo<ObjectType, IdType, InputType>.cached(
     kvCache: KeyValueRepo<IdType, ObjectType>,

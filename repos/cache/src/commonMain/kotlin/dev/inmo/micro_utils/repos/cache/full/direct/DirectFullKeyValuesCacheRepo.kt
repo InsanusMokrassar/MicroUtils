@@ -18,34 +18,47 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 
+/**
+ * Serves every read under a read permit from the lists currently in [kvCache]. A cache miss
+ * appears as an absent key. Call [invalidate] to populate an initially empty cache.
+ *
+ * @param parentRepo Supplies snapshots and individual lists for explicit refreshes.
+ * @param kvCache Holds a complete ordered list per key, including repeated values.
+ * @param locker Coordinates local lookups and snapshot replacement.
+ */
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use DirectFullKeyValuesCacheRepo with a KeyValuesRepo.")
 open class DirectFullReadKeyValuesCacheRepo<Key,Value>(
     protected val parentRepo: ReadKeyValuesRepo<Key, Value>,
     protected val kvCache: KeyValueRepo<Key, List<Value>>,
     protected val locker: SmartRWLocker = SmartRWLocker(),
 ) : ReadKeyValuesRepo<Key, Value>, DirectFullCacheRepo {
+    /** Write the current source list for [k], even when empty, leaving other keys in place. */
     protected open suspend fun actualizeKey(k: Key) {
         kvCache.actualizeAll(locker = locker, clearMode = ActualizeAllClearMode.Never) {
             mapOf(k to parentRepo.getAll(k))
         }
     }
 
+    /** Read the source map outside the write lock and replace all cached lists under that lock. */
     protected open suspend fun actualizeAll() {
         kvCache.actualizeAll(parentRepo, locker = locker)
     }
 
+    /** Page the cached list in the requested direction or return an empty page with the requested bounds. */
     override suspend fun get(k: Key, pagination: Pagination, reversed: Boolean): PaginationResult<Value> {
         return locker.withReadAcquire {
             kvCache.get(k) ?.paginate(pagination, reversed) ?: emptyPaginationResult(pagination)
         }
     }
 
+    /** Return the cached list for [k] in the requested order or an empty list on a miss, without a source lookup. */
     override suspend fun getAll(k: Key, reversed: Boolean): List<Value> {
         return locker.withReadAcquire {
             kvCache.get(k) ?.optionallyReverse(reversed)
         } ?: emptyList()
     }
 
+    /** Read the cached map and reverse each list independently when [reverseLists] is set. */
     override suspend fun getAll(reverseLists: Boolean): Map<Key, List<Value>> {
         return locker.withReadAcquire {
             kvCache.getAll().takeIf { it.isNotEmpty() } ?.let {
@@ -57,22 +70,28 @@ open class DirectFullReadKeyValuesCacheRepo<Key,Value>(
             }
         } ?: emptyMap()
     }
+    /** Use cache key pagination directly, including the total key count on empty pages. */
     override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<Key> {
         return locker.withReadAcquire {
             kvCache.keys(pagination, reversed)
         }
     }
 
+    /** Sum the lengths of all cached lists so repeated values contribute once per occurrence. */
     override suspend fun count(): Long = locker.withReadAcquire {
         kvCache.getAll().values.sumOf { it.size.toLong() }
     }
 
+    /** Count cached occurrences for [k] and return zero for an absent list. */
     override suspend fun count(k: Key): Long = locker.withReadAcquire { kvCache.get(k) ?.size } ?.toLong() ?: 0L
 
+    /** Check for any occurrence of [v] in the cached list for [k]. */
     override suspend fun contains(k: Key, v: Value): Boolean = locker.withReadAcquire { kvCache.get(k) ?.contains(v) } == true
 
+    /** Check whether the local map holds an entry for [k], regardless of list length. */
     override suspend fun contains(k: Key): Boolean = locker.withReadAcquire { kvCache.contains(k) }
 
+    /** Scan all cached keys and filter by list membership before reversing or paging the matching keys. */
     override suspend fun keys(
         v: Value,
         pagination: Pagination,
@@ -84,18 +103,40 @@ open class DirectFullReadKeyValuesCacheRepo<Key,Value>(
         }
     }
 
+    /** Replace the local snapshot with all source lists in their original order. */
     @OverrideRequireManualInvalidation
     override suspend fun invalidate() {
         actualizeAll()
     }
 }
 
+/** Read exclusively from [kvCache]. Explicit invalidation loads this repository's lists. */
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use DirectFullKeyValuesCacheRepo with a KeyValuesRepo.")
 fun <Key, Value> ReadKeyValuesRepo<Key, Value>.directlyCached(
     kvCache: KeyValueRepo<Key, List<Value>>,
     locker: SmartRWLocker = SmartRWLocker(),
 ) = DirectFullReadKeyValuesCacheRepo(this, kvCache, locker)
 
+/**
+ * Forwards writes to the source and maintains one ordered list per key in [kvCache].
+ *
+ * With a [KeyValuesRepo] source, each observed change triggers an asynchronous reload of
+ * the affected list. A write can finish before the cache updates. Events emitted before
+ * the subscriptions start can be missed, leaving a key absent or stale until a later refresh.
+ *
+ * With a write-only source, the wrapper skips subscriptions and applies each operation to
+ * the source and then to the cache under one write lock. Changes made directly to the
+ * source remain invisible to the cache.
+ *
+ * [invalidate] only clears the cache. A [DirectFullReadKeyValuesCacheRepo] sharing this cache
+ * can load a complete snapshot through its own [DirectFullReadKeyValuesCacheRepo.invalidate].
+ *
+ * @param parentRepo Executes writes and supplies the change streams exposed by this wrapper.
+ * @param kvCache Stores lists in source order, including repeated values.
+ * @param scope Runs the change subscriptions only when the source implements [KeyValuesRepo].
+ * @param locker Coordinates cache access. Use a lock distinct from the internal locks of
+ * the source and cache to avoid acquiring the same write lock twice.
+ */
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use DirectFullKeyValuesCacheRepo with a KeyValuesRepo.")
 open class DirectFullWriteKeyValuesCacheRepo<Key,Value>(
     parentRepo: WriteKeyValuesRepo<Key, Value>,
@@ -103,10 +144,44 @@ open class DirectFullWriteKeyValuesCacheRepo<Key,Value>(
     scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
     protected val locker: SmartRWLocker = SmartRWLocker(),
 ) : WriteKeyValuesRepo<Key, Value> by parentRepo, DirectFullCacheRepo {
-    /** The write delegate can replace an entire list while publishing only its new values. */
+    /** The source's runtime type determines whether change handlers can read back complete lists. */
     private val writer = parentRepo
 
-    /** Replace a cached list under the write lock, evicting keys whose final value disappeared. */
+    /** Reloads one key under [locker], or is null when the source lacks a read API. */
+    protected val refresh: (suspend (Key) -> Unit)? = if (writer is KeyValuesRepo<Key, Value>) {
+        { k ->
+            locker.withWriteLock {
+                storeValues(
+                    key = k,
+                    values = writer.getAll(k = k),
+                )
+            }
+        }
+    } else {
+        null
+    }
+
+    /** Reloads the current list on each addition. Null for a write-only source. */
+    protected val onNewJob = refresh ?.let { refresh ->
+        parentRepo.onNewValue.onEach {
+            refresh(it.first)
+        }.launchIn(scope)
+    }
+    /** Reloads the remaining list on each removal. Null for a write-only source. */
+    protected val onRemoveJob = refresh ?.let { refresh ->
+        parentRepo.onValueRemoved.onEach {
+            refresh(it.first)
+        }.launchIn(scope)
+    }
+
+    /** Rereads a cleared key in case it has already been repopulated. Null for a write-only source. */
+    private val onDataClearedJob = refresh ?.let { refresh ->
+        parentRepo.onDataCleared.onEach {
+            refresh(it)
+        }.launchIn(scope = scope)
+    }
+
+    /** Store the current ordered list directly in [kvCache], evicting [key] when [values] is empty. */
     private suspend fun storeValues(
         key: Key,
         values: List<Value>,
@@ -121,29 +196,29 @@ open class DirectFullWriteKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Mirror successful writes directly when the source has no read API to reconcile its notifications. */
-    private suspend fun write(
-        action: suspend WriteKeyValuesRepo<Key, Value>.() -> Unit
-    ) {
-        writer.action()
-        if (writer !is KeyValuesRepo<Key, Value>) {
-            locker.withWriteLock {
-                kvCache.asKeyValuesRepo().action()
+    /**
+     * For a readable source, run the operation once and let notifications refresh the cache.
+     * For a write-only source, apply the same operation to a list view of [kvCache] after the
+     * source succeeds. A cache failure propagates without rolling back the source write.
+     */
+    private val write: suspend (action: suspend WriteKeyValuesRepo<Key, Value>.() -> Unit) -> Unit =
+        if (writer is KeyValuesRepo<Key, Value>) {
+            suspend { action ->
+                writer.action()
+            }
+        } else {
+            val kvCacheAsKeyValuesRepo = kvCache.asKeyValuesRepo()
+            suspend { action ->
+                locker.withWriteLock {
+                    writer.action()
+                    kvCacheAsKeyValuesRepo.action()
+                }
             }
         }
-    }
 
-    /** Mirror the replacement after success, including empty lists and repeated values. */
-    override suspend fun set(toSet: Map<Key, List<Value>>) {
-        writer.set(toSet = toSet)
-        locker.withWriteLock {
-            toSet.forEach { (key, values) ->
-                storeValues(
-                    key = key,
-                    values = values.toList(),
-                )
-            }
-        }
+    /** Replace the specified lists in order, preserving duplicates and removing keys assigned empty lists. */
+    override suspend fun set(toSet: Map<Key, List<Value>>) = write {
+        set(toSet = toSet)
     }
 
     /** Append each occurrence exactly once. */
@@ -171,29 +246,10 @@ open class DirectFullWriteKeyValuesCacheRepo<Key,Value>(
         clearWithValue(v = v)
     }
 
-    /** Delayed events from readable sources must reproduce the current list, including any later writes. */
-    private suspend fun refresh(key: Key) {
-        if (writer !is KeyValuesRepo<Key, Value>) return
-        locker.withWriteLock {
-            storeValues(
-                key = key,
-                values = writer.getAll(k = key),
-            )
-        }
-    }
-
-    protected val onNewJob = parentRepo.onNewValue.onEach {
-        refresh(key = it.first)
-    }.launchIn(scope)
-    protected val onRemoveJob = parentRepo.onValueRemoved.onEach {
-        refresh(key = it.first)
-    }.launchIn(scope)
-
-    /** A replacement can clear a key before publishing its new values. */
-    private val onDataClearedJob = parentRepo.onDataCleared.onEach {
-        refresh(key = it)
-    }.launchIn(scope = scope)
-
+    /**
+     * Clear [kvCache] under the write lock without reading the source. Existing subscriptions
+     * stay active and can repopulate individual keys when they receive changes.
+     */
     @OverrideRequireManualInvalidation
     override suspend fun invalidate() {
         locker.withWriteLock {
@@ -202,6 +258,10 @@ open class DirectFullWriteKeyValuesCacheRepo<Key,Value>(
     }
 }
 
+/**
+ * Create a [DirectFullWriteKeyValuesCacheRepo]. A [KeyValuesRepo] source updates [kvCache]
+ * through asynchronous notifications. With a write-only source, the wrapper mirrors only its own writes.
+ */
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use DirectFullKeyValuesCacheRepo with a KeyValuesRepo.")
 fun <Key, Value> WriteKeyValuesRepo<Key, Value>.directlyCached(
     kvCache: KeyValueRepo<Key, List<Value>>,
@@ -209,6 +269,18 @@ fun <Key, Value> WriteKeyValuesRepo<Key, Value>.directlyCached(
     locker: SmartRWLocker = SmartRWLocker(),
 ) = DirectFullWriteKeyValuesCacheRepo(this, kvCache, scope, locker)
 
+/**
+ * Serves every read from the cache and mirrors writes under the same lock. Subscriptions
+ * start before the optional initial load and queue changed keys for a sequential worker.
+ * The worker reloads the current source list for each key so duplicate notifications do
+ * not append extra values.
+ *
+ * @param kvsRepo Source of complete lists, writes and change notifications.
+ * @param kvCache Storage for all lists, with no eviction.
+ * @param scope Owns the initial refresh, subscriptions and per-key refresh worker.
+ * @param skipStartInvalidate Skip loading while still subscribing to source changes.
+ * @param locker Coordinates reads, writes and refreshes. Its default blocks reads during startup loading.
+ */
 @Suppress("DEPRECATION")
 open class DirectFullKeyValuesCacheRepo<Key,Value>(
     protected val kvsRepo: KeyValuesRepo<Key, Value>,
@@ -241,6 +313,10 @@ open class DirectFullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
+    /**
+     * Read the same page of matching source keys after each batch of clears. Removing entire
+     * lists shifts later matches into that page, including keys with other values alongside [v].
+     */
     override suspend fun clearWithValue(v: Value) {
         doAllWithCurrentPaging {
             kvsRepo.keys(v, it).also { page ->
@@ -259,6 +335,10 @@ open class DirectFullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
+    /**
+     * Load all source entries with the startup write lock already held. Release it in `finally`
+     * so a failed load also lets waiting readers and writers proceed.
+     */
     protected open suspend fun initialInvalidate() {
         try {
             kvCache.actualizeAll(parentRepo, locker = null)
@@ -266,6 +346,10 @@ open class DirectFullKeyValuesCacheRepo<Key,Value>(
             locker.unlockWrite()
         }
     }
+    /**
+     * Hold the write lock while fetching and replacing the full snapshot so change handlers
+     * cannot overwrite a list until the snapshot is installed.
+     */
     @OverrideRequireManualInvalidation
     override suspend fun invalidate() {
         locker.withWriteLock {
@@ -283,6 +367,7 @@ open class DirectFullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
+    /** Replace source lists and reload each affected key while holding the write lock. */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         locker.withWriteLock {
             kvsRepo.set(toSet)
@@ -290,6 +375,7 @@ open class DirectFullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
+    /** Append to the source and reload its lists so existing and repeated values keep their order. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         locker.withWriteLock {
             kvsRepo.add(toAdd)
@@ -297,6 +383,10 @@ open class DirectFullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
+    /**
+     * Remove values from the source, then drop all cached occurrences the source confirms are gone.
+     * Evict keys whose cached lists become empty.
+     */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
         locker.withWriteLock {
             kvsRepo.remove(toRemove)
@@ -319,6 +409,7 @@ open class DirectFullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
+    /** Clear [k] in the source and evict it from the cache once the source confirms its absence. */
     override suspend fun clear(k: Key) {
         locker.withWriteLock {
             kvsRepo.clear(k)
@@ -330,6 +421,10 @@ open class DirectFullKeyValuesCacheRepo<Key,Value>(
     }
 }
 
+/**
+ * Create a [DirectFullKeyValuesCacheRepo] backed by [kvCache]. The factory's default [locker]
+ * can allow reads before the optional background refresh acquires the write lock.
+ */
 fun <Key, Value> KeyValuesRepo<Key, Value>.directlyFullyCached(
     kvCache: KeyValueRepo<Key, List<Value>> = MapKeyValueRepo(),
     scope: CoroutineScope = CoroutineScope(Dispatchers.Default),

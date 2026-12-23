@@ -11,6 +11,14 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.post
 import io.ktor.util.reflect.typeInfo
 
+/**
+ * Accepts maps of lists for append, replacement and removal. Clearing one list takes a key.
+ * The two operations that take a value either remove matching occurrences across lists
+ * or clear each matching list in full. Each POST replies with HTTP 200 after [originalRepo] returns.
+ *
+ * Separate WebSocket routes collect the repository's addition, removal and clear streams
+ * for each connection, sending pairs for individual changes and keys for cleared lists.
+ */
 inline fun <reified Key : Any, reified Value : Any> Route.configureWriteKeyValuesRepoRoutes (
     originalRepo: WriteKeyValuesRepo<Key, Value>
 ) {

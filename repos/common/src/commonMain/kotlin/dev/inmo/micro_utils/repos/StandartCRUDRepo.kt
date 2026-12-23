@@ -8,49 +8,32 @@ import dev.inmo.micro_utils.repos.pagination.maxPagePagination
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Read-only part of a standard CRUD repository.
+ * Reads objects by their unique identifiers. For unchanged data, object and ID pages must
+ * describe the same entries in the same order. The repository chooses that order.
  *
- * @param ObjectType The type of objects stored in the repository
- * @param IdType The type of identifiers used to reference stored objects
+ * Every page must retain the requested page number and size and report the full [count] in
+ * [PaginationResult.objectsNumber], even when the requested page is empty. Separate reads
+ * can observe intervening writes.
+ *
+ * @param ObjectType Stored representation of an object, including any fields assigned on creation.
+ * @param IdType Identifier of a single object.
  */
 interface ReadCRUDRepo<ObjectType, IdType> : Repo {
-    /**
-     * Returns a paginated list of all objects in the repository.
-     *
-     * @param pagination Pagination parameters (page number and size)
-     * @return [PaginationResult] containing objects for the requested page
-     */
+    /** Returns the objects in [pagination] in repository order. A page beyond the last object is empty. */
     suspend fun getByPagination(pagination: Pagination): PaginationResult<ObjectType>
 
-    /**
-     * Returns a paginated list of all IDs in the repository.
-     *
-     * @param pagination Pagination parameters (page number and size)
-     * @return [PaginationResult] containing IDs for the requested page
-     */
+    /** Returns the IDs corresponding to the objects in [getByPagination] for the same [pagination]. */
     suspend fun getIdsByPagination(pagination: Pagination): PaginationResult<IdType>
 
-    /**
-     * Returns the object associated with the given [id], or null if not found.
-     *
-     * @param id The identifier of the object to retrieve
-     * @return The object with the given [id], or null if absent
-     */
+    /** Returns the stored object identified by [id], or `null` when that ID is absent. */
     suspend fun getById(id: IdType): ObjectType?
 
-    /**
-     * Returns true if an object with the given [id] exists in the repository.
-     *
-     * @param id The identifier to check
-     * @return true if the object exists, false otherwise
-     */
+    /** Returns whether [id] identifies a stored object. */
     suspend fun contains(id: IdType): Boolean
 
     /**
-     * Returns all objects in the repository as a map of ID to object.
-     * Default implementation iterates all pages using [getIdsByPagination] and [getById].
-     *
-     * @return Map of all [IdType] to [ObjectType] entries in the repository
+     * Returns all stored objects keyed by ID. The default requests IDs using [maxPagePagination]
+     * and resolves them individually with [getById], skipping IDs that disappear during the scan.
      */
     suspend fun getAll(): Map<IdType, ObjectType> = getAllWithCurrentPaging(maxPagePagination()) {
         getIdsByPagination(it).let {
@@ -60,13 +43,10 @@ interface ReadCRUDRepo<ObjectType, IdType> : Repo {
         }
     }.toMap()
 
-    /**
-     * Returns the total count of objects stored in the repository.
-     *
-     * @return Total number of objects
-     */
+    /** Returns the number of stored objects across all pages. */
     suspend fun count(): Long
 }
+/** Alternative name for the read operations of [CRUDRepo]. */
 typealias ReadStandardCRUDRepo<ObjectType, IdType> = ReadCRUDRepo<ObjectType, IdType>
 
 /**
@@ -90,65 +70,55 @@ val <ValueType> UpdatedValuePair<*, ValueType>.value
     get() = second
 
 /**
- * Write part of a standard CRUD repository.
- * Provides create, update, and delete operations with reactive flows for change notifications.
+ * Creates objects from inputs and addresses subsequent updates and deletions by ID.
+ * Implementations must publish successful changes through the corresponding flows. Missing
+ * IDs in update and delete requests produce no events. A batch alone gives no rollback
+ * guarantee if an operation fails.
  *
- * @param ObjectType The type of objects stored in the repository
- * @param IdType The type of identifiers used to reference stored objects
- * @param InputValueType The type of input data used to create or update objects
+ * @param ObjectType Stored objects returned to the caller and emitted to collectors.
+ * @param IdType Identifier retained across updates.
+ * @param InputValueType Data used to create an object or update an existing one.
  */
 interface WriteCRUDRepo<ObjectType, IdType, InputValueType> : Repo {
-    /**
-     * Flow that emits each newly created object after a successful [create] call.
-     */
+    /** Emits each object returned by [create], including any fields assigned during creation. */
     val newObjectsFlow: Flow<ObjectType>
 
-    /**
-     * Flow that emits each updated object after a successful [update] call.
-     */
+    /** Emits the final stored object once per ID updated by a call to [update]. */
     val updatedObjectsFlow: Flow<ObjectType>
 
-    /**
-     * Flow that emits the ID of each deleted object after a successful [deleteById] call.
-     */
+    /** Emits each ID actually removed by [deleteById] once per deletion. */
     val deletedObjectsIdsFlow: Flow<IdType>
 
     /**
-     * Creates new objects from the given list of input values.
-     * Successfully created objects must be emitted via [newObjectsFlow].
+     * Creates objects from [values] and publishes each result through [newObjectsFlow].
      *
-     * @param values List of input values to create objects from
-     * @return List of created [ObjectType] instances
+     * @return The successfully created objects in their stored form.
      */
     suspend fun create(values: List<InputValueType>): List<ObjectType>
 
     /**
-     * Updates the object identified by [id] with the given [value].
-     * Successfully updated object must be emitted via [updatedObjectsFlow].
+     * Applies [value] to the existing object with [id] and publishes the result through [updatedObjectsFlow].
      *
-     * @param id The identifier of the object to update
-     * @param value The new input value
-     * @return The updated [ObjectType], or null if the object was not found
+     * @return The updated object, or `null` if [id] was absent. An update never creates a missing object.
      */
     suspend fun update(id: IdType, value: InputValueType): ObjectType?
 
     /**
-     * Batch-updates objects using the given list of ID-value pairs.
-     * Successfully updated objects must be emitted via [updatedObjectsFlow].
+     * Applies [values] in input order, skipping missing IDs. Each update of a repeated ID sees
+     * the result of the preceding one. Publish only the final object for each updated ID through
+     * [updatedObjectsFlow], even when the batch contains intermediate versions.
      *
-     * @param values List of [UpdatedValuePair] entries mapping IDs to new input values
-     * @return List of successfully updated [ObjectType] instances
+     * @return One final object per successfully updated ID.
      */
     suspend fun update(values: List<UpdatedValuePair<IdType, InputValueType>>): List<ObjectType>
 
     /**
-     * Deletes objects with the given list of IDs.
-     * Successfully deleted IDs must be emitted via [deletedObjectsIdsFlow].
-     *
-     * @param ids List of identifiers of objects to delete
+     * Deletes the existing objects identified by [ids]. Ignore absent and repeated IDs and
+     * publish each actual deletion once through [deletedObjectsIdsFlow].
      */
     suspend fun deleteById(ids: List<IdType>)
 }
+/** Alternative name for the write operations of [CRUDRepo]. */
 typealias WriteStandardCRUDRepo<ObjectType, IdType, InputValueType> = WriteCRUDRepo<ObjectType, IdType, InputValueType>
 
 /**
@@ -180,10 +150,9 @@ suspend fun <ObjectType, IdType, InputValueType> WriteCRUDRepo<ObjectType, IdTyp
 ): List<ObjectType> = create(values.toList())
 
 /**
- * Vararg overload of [WriteCRUDRepo.update] for convenience.
+ * Submits [values] as one ordered batch. Repeated IDs produce one final result and event each.
  *
- * @param values ID-value pairs to update
- * @return List of successfully updated [ObjectType] instances
+ * @return The final object for each updated ID.
  */
 suspend fun <ObjectType, IdType, InputValueType> WriteCRUDRepo<ObjectType, IdType, InputValueType>.update(
     vararg values: UpdatedValuePair<IdType, InputValueType>
@@ -199,24 +168,25 @@ suspend fun <ObjectType, IdType, InputValueType> WriteCRUDRepo<ObjectType, IdTyp
 ) = deleteById(ids.toList())
 
 /**
- * Full CRUD repository combining read and write capabilities.
+ * Reads and writes the same collection of objects. A successful creation or update must be
+ * visible under the object's ID, and a deleted ID must disappear from lookups, pages and counts.
  *
- * @param ObjectType The type of objects stored in the repository
- * @param IdType The type of identifiers used to reference stored objects
- * @param InputValueType The type of input data used to create or update objects
+ * @param ObjectType Stored representation returned by both reads and writes.
+ * @param IdType Identifier shared by lookups, updates and deletions.
+ * @param InputValueType Input used for creation and updates.
  */
 interface CRUDRepo<ObjectType, IdType, InputValueType> : ReadCRUDRepo<ObjectType, IdType>,
     WriteCRUDRepo<ObjectType, IdType, InputValueType>
+/** Alternative name for [CRUDRepo]. */
 typealias StandardCRUDRepo<ObjectType, IdType, InputValueType> = CRUDRepo<ObjectType, IdType, InputValueType>
 
 /**
- * Delegate-based implementation of [CRUDRepo] that composes separate read and write delegates.
+ * Forwards queries to [readDelegate] and mutations and change flows to [writeDelegate].
+ * The delegates must refer to the same data and agree on object IDs. This wrapper performs
+ * no copying or synchronization between them.
  *
- * @param ObjectType The type of objects stored in the repository
- * @param IdType The type of identifiers used to reference stored objects
- * @param InputValueType The type of input data used to create or update objects
- * @param readDelegate Delegate providing all [ReadCRUDRepo] operations
- * @param writeDelegate Delegate providing all [WriteCRUDRepo] operations
+ * @param readDelegate Supplies objects, IDs, pages and counts.
+ * @param writeDelegate Performs writes and supplies the corresponding notifications.
  */
 class DelegateBasedCRUDRepo<ObjectType, IdType, InputValueType>(
     readDelegate: ReadCRUDRepo<ObjectType, IdType>,

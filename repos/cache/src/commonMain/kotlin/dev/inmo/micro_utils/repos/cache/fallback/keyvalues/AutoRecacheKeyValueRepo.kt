@@ -11,6 +11,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Duration.Companion.seconds
 
+/**
+ * Shares fallback lists between a reader and writer. Source changes queue per-key reloads
+ * that use the same mutex as periodic snapshots. An event arriving during a snapshot can
+ * therefore refresh the affected list once that snapshot has been installed. Writes still
+ * require a successful source call.
+ *
+ * @param kvsRepo Supplies lists, handles writes and publishes changed keys.
+ * @param scope Owns the periodic refresh, subscriptions and per-key refresh worker.
+ * @param kvCache Holds the ordered lists shared by the read and write delegates.
+ * @param recacheDelay Milliseconds to wait after each background refresh attempt.
+ * @param actionWrapper Controls source reads requested by callers. Background refreshes bypass it.
+ */
 @Suppress("DEPRECATION")
 open class AutoRecacheKeyValuesRepo<Id, RegisteredObject>(
     protected val kvsRepo: KeyValuesRepo<Id, RegisteredObject>,
@@ -39,6 +51,15 @@ open class AutoRecacheKeyValuesRepo<Id, RegisteredObject>(
         }
     }
 
+    /**
+     * Apply [ActionWrapper.Timeouted] to foreground source reads. The refresh loop uses its own schedule.
+     *
+     * @param originalRepo Supplies lists, handles writes and publishes changed keys.
+     * @param scope Owns the periodic refresh, subscriptions and per-key refresh worker.
+     * @param originalCallTimeoutMillis Time limit in milliseconds for each wrapped source read.
+     * @param kvCache Holds the ordered lists shared by the read and write delegates.
+     * @param recacheDelay Milliseconds to wait after each background refresh attempt.
+     */
     constructor(
         originalRepo: KeyValuesRepo<Id, RegisteredObject>,
         scope: CoroutineScope,
@@ -47,6 +68,10 @@ open class AutoRecacheKeyValuesRepo<Id, RegisteredObject>(
         recacheDelay: Long = 60.seconds.inWholeMilliseconds
     ) : this(originalRepo, scope, kvCache, recacheDelay, ActionWrapper.Timeouted(originalCallTimeoutMillis))
 
+    /**
+     * Repeatedly page matching keys through this reader and clear each entire list, including
+     * all values that share a key with [v].
+     */
     override suspend fun clearWithValue(v: RegisteredObject) {
         super.clearWithValue(v)
     }

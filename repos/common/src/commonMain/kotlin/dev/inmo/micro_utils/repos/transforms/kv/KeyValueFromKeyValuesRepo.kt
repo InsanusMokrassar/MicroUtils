@@ -19,32 +19,36 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 
 /**
- * Full read-write adapter that exposes a [KeyValuesRepo] as a [KeyValueRepo] mapping each key to a [List] of values.
- * Extends [ReadKeyValueFromKeyValuesRepo] with write operations delegated to the underlying [KeyValuesRepo].
- * [onNewValue] merges [KeyValuesRepo.onNewValue] and [KeyValuesRepo.onValueRemoved] and emits the updated list per key;
- * [onValueRemoved] mirrors [KeyValuesRepo.onDataCleared].
+ * Treats each list in [original] as one value. Assignments replace complete lists and
+ * deletions clear the corresponding keys. Change notifications rebuild the current list
+ * from individual element events.
  *
- * @param Key The type of keys
- * @param Value The type of individual values in the one-to-many repo
- * @param original The underlying [KeyValuesRepo] to delegate operations to
+ * @param original Repository that owns the lists and publishes changes to them.
  */
 open class KeyValueFromKeyValuesRepo<Key, Value>(
     private val original: KeyValuesRepo<Key, Value>
 ) : KeyValueRepo<Key, List<Value>>, ReadKeyValueFromKeyValuesRepo<Key, Value>(original) {
+    /**
+     * Merges addition and removal events and rereads the affected list for each event.
+     * Missing keys are skipped. A batch can produce several events with the same final list.
+     */
     override val onNewValue: Flow<Pair<Key, List<Value>>> = merge(
         original.onNewValue,
         original.onValueRemoved
     ).mapNotNull {
         it.first to (get(it.first) ?: return@mapNotNull null)
     }
+    /** Forwards whole-key clear events directly, including clears during a list replacement. */
     override val onValueRemoved: Flow<Key> = original.onDataCleared
 
+    /** Clears each requested list in a separate call to the backing repository. */
     override suspend fun unset(toUnset: List<Key>) {
         toUnset.forEach {
             original.clear(it)
         }
     }
 
+    /** Passes the full batch to the backing repository. An empty replacement deletes its key. */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         original.set(toSet)
     }

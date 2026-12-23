@@ -7,6 +7,18 @@ import dev.inmo.micro_utils.repos.cache.fallback.ActionWrapper
 import kotlinx.coroutines.CoroutineScope
 import kotlin.time.Duration.Companion.seconds
 
+/**
+ * Shares a local map between [AutoRecacheReadKeyValueRepo] and [AutoRecacheWriteKeyValueRepo].
+ * Source failures during reads can fall back to the map. Writes update the source first and
+ * propagate failures. Source events and periodic snapshots also refresh the map.
+ *
+ * @param kvRepo Supplies current entries and handles mutations.
+ * @param scope Owns the periodic refresh job and change subscriptions.
+ * @param kvCache Shares fallback entries between readers and writers.
+ * @param recacheDelay Milliseconds to wait after each background refresh attempt.
+ * @param actionWrapper Controls source reads requested by callers. Background refreshes bypass it.
+ * @param idGetter Reconstructs keys for values read from source pages.
+ */
 open class AutoRecacheKeyValueRepo<Id, RegisteredObject>(
     protected val kvRepo: KeyValueRepo<Id, RegisteredObject>,
     scope: CoroutineScope,
@@ -25,6 +37,16 @@ open class AutoRecacheKeyValueRepo<Id, RegisteredObject>(
     WriteKeyValueRepo<Id, RegisteredObject> by AutoRecacheWriteKeyValueRepo(kvRepo, scope, kvCache),
     KeyValueRepo<Id, RegisteredObject> {
 
+    /**
+     * Apply [ActionWrapper.Timeouted] to foreground source reads. The refresh loop uses its own schedule.
+     *
+     * @param originalRepo Supplies current entries and handles mutations.
+     * @param scope Owns the periodic refresh job and change subscriptions.
+     * @param originalCallTimeoutMillis Time limit in milliseconds for each wrapped source read.
+     * @param kvCache Shares fallback entries between readers and writers.
+     * @param recacheDelay Milliseconds to wait after each background refresh attempt.
+     * @param idGetter Reconstructs keys for values read from source pages.
+     */
     constructor(
         originalRepo: KeyValueRepo<Id, RegisteredObject>,
         scope: CoroutineScope,
@@ -34,12 +56,14 @@ open class AutoRecacheKeyValueRepo<Id, RegisteredObject>(
         idGetter: (RegisteredObject) -> Id
     ) : this(originalRepo, scope, kvCache, recacheDelay, ActionWrapper.Timeouted(originalCallTimeoutMillis), idGetter)
 
+    /** Remove entries matching the requested values in the source before removing them in the fallback. */
     override suspend fun unsetWithValues(toUnset: List<RegisteredObject>) = kvRepo.unsetWithValues(
         toUnset
     ).also {
         kvCache.unsetWithValues(toUnset)
     }
 
+    /** Clear the local map only after the source clear completes. */
     override suspend fun clear() {
         kvRepo.clear()
         kvCache.clear()

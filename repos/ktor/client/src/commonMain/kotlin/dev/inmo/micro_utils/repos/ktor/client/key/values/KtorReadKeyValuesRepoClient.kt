@@ -14,6 +14,18 @@ import io.ktor.util.reflect.TypeInfo
 import io.ktor.util.reflect.typeInfo
 import kotlinx.serialization.*
 
+/**
+ * Reads ordered value lists and distinct key pages through HTTP GET. The inherited [getAll]
+ * operations assemble results from successive requests. A concurrent write can affect later pages.
+ *
+ * @param baseUrl Root of the one-to-many routes, without a trailing slash.
+ * @param httpClient Client configured to decode the server's response bodies.
+ * @param contentType Content type set on each request.
+ * @param paginationResultValuesTypeInfo Response type for pages of a single key's values.
+ * @param paginationResultKeysTypeInfo Response type for filtered and unfiltered key pages.
+ * @param keySerializer Encodes keys as URL-safe query values.
+ * @param valueSerializer Encodes value filters and membership arguments as URL-safe query values.
+ */
 class KtorReadKeyValuesRepoClient<Key, Value>(
     private val baseUrl: String,
     private val httpClient: HttpClient,
@@ -23,6 +35,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
     private val keySerializer: suspend (Key) -> String,
     private val valueSerializer: suspend (Value) -> String
 ) : ReadKeyValuesRepo<Key, Value> {
+    /** Sends [pagination] and [reversed] to page the list for [k], preserving duplicate entries. */
     override suspend fun get(
         k: Key,
         pagination: Pagination,
@@ -37,6 +50,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         contentType(contentType)
     }.body(paginationResultValuesTypeInfo)
 
+    /** Pages the unfiltered keys in the direction selected by [reversed]. */
     override suspend fun keys(
         pagination: Pagination,
         reversed: Boolean
@@ -50,6 +64,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         contentType(contentType)
     }.body(paginationResultKeysTypeInfo)
 
+    /** Includes a value parameter even for a serialized null so the server selects the filtered key query. */
     override suspend fun keys(
         v: Value,
         pagination: Pagination,
@@ -64,6 +79,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         contentType(contentType)
     }.body(paginationResultKeysTypeInfo)
 
+    /** Omits the value parameter to check membership of [k] alone. */
     override suspend fun contains(k: Key): Boolean = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -74,6 +90,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         contentType(contentType)
     }.body()
 
+    /** Sends both query parameters to check whether the list for [k] contains [v]. */
     override suspend fun contains(k: Key, v: Value): Boolean = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -85,6 +102,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         contentType(contentType)
     }.body()
 
+    /** Omits the key parameter to request the total number of stored value occurrences across all keys. */
     override suspend fun count(): Long = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -94,6 +112,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         contentType(contentType)
     }.body()
 
+    /** Scopes the count request to [k] to obtain its list length, including duplicates. */
     override suspend fun count(k: Key): Long = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -105,6 +124,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
     }.body()
 }
 
+/** Derives key and value page types from [Key] and [Value]. Both serializers supply URL-safe query values. */
 inline fun <reified Key, reified Value> KtorReadKeyValuesRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
@@ -121,6 +141,7 @@ inline fun <reified Key, reified Value> KtorReadKeyValuesRepoClient(
     valueSerializer
 )
 
+/** Serializes key and value queries using [serialFormat] and URL-encodes the resulting text. */
 inline fun <reified Key, reified Value> KtorReadKeyValuesRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
@@ -139,6 +160,7 @@ inline fun <reified Key, reified Value> KtorReadKeyValuesRepoClient(
     serialFormat.encodeToString(valueSerializer, it).encodeURLParameter()
 }
 
+/** Serializes key and value queries using [serialFormat] and sends the bytes as hexadecimal strings. */
 inline fun <reified Key, reified Value> KtorReadKeyValuesRepoClient(
     baseUrl: String,
     httpClient: HttpClient,

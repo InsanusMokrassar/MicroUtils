@@ -12,12 +12,28 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 
+/** JSON codec used by the serializer factories. Decoding ignores unknown fields. */
 private val internalSerialFormat = Json {
     ignoreUnknownKeys = true
 }
 
+/** Alternative name for the SQLite-backed [OneToManyAndroidRepo]. */
 typealias KeyValuesAndroidRepo<Key, Value> = OneToManyAndroidRepo<Key, Value>
 
+/**
+ * Stores each occurrence as a separate SQLite row with an auto-incremented `_id`. Value pages use
+ * this ID to preserve insertion order, including duplicates. Lookups compare encoded strings, so
+ * equal keys and values must have consistent encodings. Construction creates the table if missing.
+ * Database operations use blocking transactions and publish changes after the transaction calls return.
+ * The inherited [clearWithValue] finds matching keys and clears their entire lists one key at a time.
+ *
+ * @param tableName SQLite table for the encoded key-value pairs.
+ * @param keyAsString Encodes a key for storage and comparison in the `id` column.
+ * @param valueAsString Encodes a value for storage and comparison in the `value` column.
+ * @param keyFromString Decodes a key written by [keyAsString].
+ * @param valueFromString Decodes a value written by [valueAsString].
+ * @param helper Opens the database containing [tableName].
+ */
 class OneToManyAndroidRepo<Key, Value>(
     private val tableName: String,
     private val keyAsString: Key.() -> String,
@@ -26,16 +42,26 @@ class OneToManyAndroidRepo<Key, Value>(
     private val valueFromString: String.() -> Value,
     private val helper: SQLiteOpenHelper
 ) : KeyValuesRepo<Key, Value> {
+    /** Receives successfully inserted pairs after [add] and [set]. */
     private val _onNewValue: MutableSharedFlow<Pair<Key, Value>> = MutableSharedFlow()
+    /** Reports each new occurrence in insertion order, including duplicates, without replay. */
     override val onNewValue: Flow<Pair<Key, Value>> = _onNewValue.asSharedFlow()
+    /** Receives one pair for each individual occurrence removed. */
     private val _onValueRemoved: MutableSharedFlow<Pair<Key, Value>> = MutableSharedFlow()
+    /** Reports removals by [remove] and [removeWithValue]. Whole-list changes use [onDataCleared]. */
     override val onValueRemoved: Flow<Pair<Key, Value>> = _onValueRemoved.asSharedFlow()
+    /** Receives keys whose previous rows were deleted together. */
     private val _onDataCleared = MutableSharedFlow<Key>()
+    /** Reports previously populated keys cleared explicitly or during replacement by [set]. */
     override val onDataCleared: Flow<Key> = _onDataCleared.asSharedFlow()
 
+    /** Text column holding the encoded key shared by all rows in a list. */
     private val idColumnName = "id"
+    /** Key-only projection for distinct pages and value-based removals. */
     private val idColumnArray = arrayOf(idColumnName)
+    /** Text column holding one encoded value occurrence. */
     private val valueColumnName = "value"
+    /** Value-only projection for counting and paging the rows under one key. */
     private val valueColumnArray = arrayOf(valueColumnName)
 
     init {
@@ -49,6 +75,10 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }
 
+    /**
+     * Inserts each occurrence in list order. Rows for which SQLite returns `-1` are skipped when reporting
+     * successful inserts and do not by themselves roll back the other rows.
+     */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         val added = mutableListOf<Pair<Key, Value>>()
         helper.blockingWritableTransaction {
@@ -72,6 +102,7 @@ class OneToManyAndroidRepo<Key, Value>(
         added.forEach { _onNewValue.emit(it) }
     }
 
+    /** Deletes the rows for [k] and emits one clear event only if at least one row was deleted. */
     override suspend fun clear(k: Key) {
         helper.blockingWritableTransaction {
             delete(tableName, "$idColumnName=?", arrayOf(k.keyAsString()))
@@ -82,6 +113,13 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }
 
+    /**
+     * Deletes the previous rows and inserts each replacement list in one transaction. An empty list removes
+     * the key. Insertion failure rolls back the batch before any events are published. On success, emits
+     * the affected keys that had rows through [onDataCleared], then all new pairs through [onNewValue].
+     *
+     * @throws SQLiteException if SQLite fails to insert a replacement row.
+     */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         val (clearedKeys, inserted) = helper.blockingWritableTransaction {
             toSet.mapNotNull { (k, _) ->
@@ -111,12 +149,14 @@ class OneToManyAndroidRepo<Key, Value>(
         inserted.forEach { newPair -> _onNewValue.emit(newPair) }
     }
 
+    /** Tests for a row with the encoded key [k] using a one-row limit. */
     override suspend fun contains(k: Key): Boolean = helper.blockingReadableTransaction {
         select(tableName, selection = "$idColumnName=?", selectionArgs = arrayOf(k.keyAsString()), limit = firstPageWithOneElementPagination.limitClause()).use {
             it.count > 0
         }
     }
 
+    /** Checks for a single row matching the encoded forms of both [k] and [v]. */
     override suspend fun contains(k: Key, v: Value): Boolean = helper.blockingReadableTransaction {
         select(
             tableName,
@@ -128,6 +168,7 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }
 
+    /** Returns the full cursor count, including repeated occurrences under every key. */
     override suspend fun count(): Long = helper.blockingReadableTransaction {
         select(
             tableName
@@ -136,6 +177,7 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }.toLong()
 
+    /** Counts rows matching the encoded key [k], including duplicates. */
     override suspend fun count(k: Key): Long = helper.blockingReadableTransaction {
         select(
             tableName,
@@ -147,6 +189,10 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }.toLong()
 
+    /**
+     * Counts the rows for [k] first, then reads the requested slice in a separate transaction ordered by
+     * ascending or descending `_id`. Pages beyond the end skip the second query and retain the total count.
+     */
     override suspend fun get(
         k: Key,
         pagination: Pagination,
@@ -202,6 +248,7 @@ class OneToManyAndroidRepo<Key, Value>(
         )
     }
 
+    /** Pages distinct keys in cursor order, traversing from the end when [reversed] is true. */
     override suspend fun keys(
         pagination: Pagination,
         reversed: Boolean
@@ -217,6 +264,7 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }
 
+    /** Filters by the encoded [v] before paging and counting distinct matching keys. */
     override suspend fun keys(
         v: Value,
         pagination: Pagination,
@@ -235,6 +283,7 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }
 
+    /** Deletes every occurrence of each requested pair and emits the pair once per deleted row. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
         helper.blockingWritableTransaction {
             toRemove.flatMap { (k, vs) ->
@@ -250,6 +299,10 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }
 
+    /**
+     * Reads and decodes one key per occurrence of [v], then deletes matching rows across all keys in
+     * the same transaction. Emits each removed pair while preserving other values under the same keys.
+     */
     override suspend fun removeWithValue(v: Value) {
         helper.blockingWritableTransaction {
             val keys = select(tableName, idColumnArray, "$valueColumnName=?", arrayOf(v.valueAsString())).use { cursor ->
@@ -270,6 +323,10 @@ class OneToManyAndroidRepo<Key, Value>(
     }
 }
 
+/**
+ * Encodes keys and values as JSON with [keySerializer] and [valueSerializer]. Decoding tolerates
+ * unknown fields, while lookups compare the exact JSON strings stored in [tableName].
+ */
 fun <Key, Value> OneToManyAndroidRepo(
     tableName: String,
     keySerializer: KSerializer<Key>,
@@ -284,6 +341,7 @@ fun <Key, Value> OneToManyAndroidRepo(
     helper
 )
 
+/** Creates a [OneToManyAndroidRepo] using the supplied serializers for JSON storage in [tableName]. */
 fun <Key, Value> KeyValuesAndroidRepo(
     tableName: String,
     keySerializer: KSerializer<Key>,

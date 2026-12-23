@@ -6,18 +6,29 @@ import dev.inmo.micro_utils.repos.*
 import kotlinx.coroutines.runBlocking
 
 /**
- * Will create [VersionsRepo] based on [SQLiteOpenHelper] with table inside of [database]
+ * Creates a [StandardVersionsRepo] that runs migrations on [database] and stores completed version
+ * steps in the same SQLite database.
  */
 @Suppress("NOTHING_TO_INLINE")
 inline fun versionsRepo(database: SQLiteOpenHelper): VersionsRepo<SQLiteOpenHelper> = StandardVersionsRepo(
     AndroidSQLStandardVersionsRepoProxy(database)
 )
 
+/**
+ * Creates the `AndroidSQLStandardVersionsRepo` table if needed in a blocking transaction during
+ * construction. Subsequent lookups and writes use the helper's suspending writable transactions.
+ *
+ * @param database Helper for both the version table and the tables being migrated.
+ */
 class AndroidSQLStandardVersionsRepoProxy(
+    /** Opens the SQLite database containing both the version table and the tables being migrated. */
     override val database: SQLiteOpenHelper
 ) : StandardVersionsRepoProxy<SQLiteOpenHelper> {
+    /** Metadata table shared by all tracked tables in this database. */
     private val tableName: String = "AndroidSQLStandardVersionsRepo"
+    /** Column used to look up the migrated table by name. */
     private val tableNameColumnName = "tableName"
+    /** Column holding the most recently recorded migration step. */
     private val tableVersionColumnName = "version"
 
     init {
@@ -30,6 +41,7 @@ class AndroidSQLStandardVersionsRepoProxy(
         }
     }
 
+    /** Reads the first matching version or returns `null` when [tableName] has no record. */
     override suspend fun getTableVersion(tableName: String): Int? = database.writableTransaction {
         select(
             this@AndroidSQLStandardVersionsRepoProxy.tableName,
@@ -45,6 +57,10 @@ class AndroidSQLStandardVersionsRepoProxy(
         }
     }
 
+    /**
+     * Updates matching rows and attempts to insert a record if none were updated. The insert result
+     * is unchecked, so a failure reported only by SQLite's `-1` return value goes unnoticed.
+     */
     override suspend fun updateTableVersion(tableName: String, version: Int) {
         database.writableTransaction {
             val updated = update(

@@ -20,6 +20,14 @@ import io.ktor.utils.io.InternalAPI
 import io.ktor.util.reflect.typeInfo
 import kotlinx.serialization.*
 
+/**
+ * Registers GET handlers for lookup, membership, key and value pages, the full map and count.
+ * Lookup and membership pass the URL-decoded `key` to [idDeserializer], returning HTTP 400
+ * if the parameter is missing. A null lookup result becomes HTTP 204 No Content.
+ *
+ * Pages use `ppage`, `psize` and an optional `reversed` flag that defaults to false.
+ * The keys route uses a filter only when [valueDeserializer] returns a non-null value.
+ */
 @OptIn(InternalAPI::class)
 inline fun <reified Key, reified Value> Route.configureReadKeyValueRepoRoutes (
     originalRepo: ReadKeyValueRepo<Key, Value>,
@@ -79,6 +87,7 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValueRepoRoutes (
     }
 }
 
+/** Installs read routes that deserialize text keys and value filters with [serialFormat] after URL decoding. */
 inline fun <reified Key, reified Value> Route.configureReadKeyValueRepoRoutes(
     originalRepo: ReadKeyValueRepo<Key, Value>,
     idsSerializer: DeserializationStrategy<Key>,
@@ -94,6 +103,7 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValueRepoRoutes(
     }
 )
 
+/** Installs read routes that use [serialFormat] to decode hexadecimal binary keys and value filters. */
 inline fun <reified Key, reified Value> Route.configureReadKeyValueRepoRoutes(
     originalRepo: ReadKeyValueRepo<Key, Value>,
     idsSerializer: DeserializationStrategy<Key>,

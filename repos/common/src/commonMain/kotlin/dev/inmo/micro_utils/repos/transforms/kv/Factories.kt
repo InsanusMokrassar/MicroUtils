@@ -29,11 +29,10 @@ fun <K, V> ReadKeyValuesRepo<K, V>.asReadKeyValueRepo() = ReadKeyValueFromKeyVal
 fun <K, V> KeyValuesRepo<K, V>.asKeyValueRepo() = KeyValueFromKeyValuesRepo(this)
 
 /**
- * Wraps this [ReadCRUDRepo] as a [ReadKeyValueFromCRUDRepo],
- * exposing CRUD IDs as keys and CRUD objects as values in a [ReadKeyValueRepo].
+ * Uses the IDs of this [ReadCRUDRepo] as keys and its stored objects as values.
  *
- * @param K The type of CRUD IDs (used as keys)
- * @param V The type of CRUD objects (used as values)
- * @return [ReadKeyValueFromCRUDRepo] delegating to this repo
+ * @param K Stored object type, exposed as the value.
+ * @param V Object ID type, exposed as the key.
+ * @return A [ReadKeyValueFromCRUDRepo] reading from this repository.
  */
 fun <K, V> ReadCRUDRepo<K, V>.asReadKeyValueRepo() = ReadKeyValueFromCRUDRepo(this)

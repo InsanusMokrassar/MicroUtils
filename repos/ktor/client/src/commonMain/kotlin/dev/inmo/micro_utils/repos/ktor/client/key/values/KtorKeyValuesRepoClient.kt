@@ -12,6 +12,14 @@ import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.*
 
+/**
+ * Combines a reader and a writer through [DelegateBasedKeyValuesRepo]. The HTTP factories
+ * read lists in pages and send list mutations as complete requests, preserving input order
+ * and duplicate values in each submitted list.
+ *
+ * @param readDelegate Supplies pages, membership tests and counts for the stored lists.
+ * @param writeDelegate Applies list changes and exposes addition, removal and clear events.
+ */
 class KtorKeyValuesRepoClient<Key, Value> (
     readDelegate: ReadKeyValuesRepo<Key, Value>,
     writeDelegate: WriteKeyValuesRepo<Key, Value>
@@ -19,7 +27,13 @@ class KtorKeyValuesRepoClient<Key, Value> (
     readDelegate,
     writeDelegate
 ) {
+    /** Creates both HTTP delegates and the default subscriptions for the same repository path. */
     companion object {
+        /**
+         * Uses [keySerializer] and [valueSerializer] for URL-safe query values. Ktor converts the HTTP
+         * bodies independently. The default streams require the WebSockets plugin on [httpClient]
+         * and open a separate connection per collector.
+         */
         inline operator fun <reified Key : Any, reified Value : Any> invoke(
             baseUrl: String,
             httpClient: HttpClient,
@@ -52,6 +66,10 @@ class KtorKeyValuesRepoClient<Key, Value> (
                 onDataCleared
             )
         )
+        /**
+         * Uses [subpart] below [baseUrl] for queries, writes and default WebSocket subscriptions.
+         * Explicit flows pass through unchanged.
+         */
         inline operator fun <reified Key : Any, reified Value : Any> invoke(
             baseUrl: String,
             subpart: String,
@@ -81,6 +99,10 @@ class KtorKeyValuesRepoClient<Key, Value> (
     }
 }
 
+/**
+ * URL-encodes the text produced by [serialFormat] for key and value queries.
+ * Ktor handles list bodies with [contentType] and each event stream can be supplied separately.
+ */
 inline fun <reified Key : Any, reified Value : Any> KtorKeyValuesRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
@@ -111,6 +133,10 @@ inline fun <reified Key : Any, reified Value : Any> KtorKeyValuesRepoClient(
     serialFormat.encodeToString(valueSerializer, it).encodeURLParameter()
 }
 
+/**
+ * Uses hexadecimal strings for binary keys and values in queries.
+ * Ktor handles list bodies with [contentType] and each event stream can be supplied separately.
+ */
 inline fun <reified Key : Any, reified Value : Any> KtorKeyValuesRepoClient(
     baseUrl: String,
     httpClient: HttpClient,

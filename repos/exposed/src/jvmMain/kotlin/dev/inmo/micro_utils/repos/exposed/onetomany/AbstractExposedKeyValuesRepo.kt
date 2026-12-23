@@ -11,7 +11,18 @@ import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
+/**
+ * Stores a row for each value using a subclass-defined [insert] mapping. The table must accept duplicate
+ * pairs. Each batch of additions, replacements or removals runs in one transaction. The inherited
+ * [clearWithValue] clears each matching key separately.
+ *
+ * @param database Database used for all reads and writes.
+ * @param tableName SQL table name, derived by Exposed when omitted.
+ * @param flowsExtraBufferCapacity Extra events each change flow can buffer for slow collectors.
+ * @param flowsBufferOverflow Policy applied when a change flow's buffer fills up.
+ */
 abstract class AbstractExposedKeyValuesRepo<Key, Value>(
+    /** Runs list mutations against the same table and database used by the inherited reads. */
     override val database: Database,
     tableName: String? = null,
     flowsExtraBufferCapacity: Int = Int.MAX_VALUE,
@@ -20,18 +31,29 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
     database,
     tableName
 ) {
+    /** Receives inserted pairs, including duplicate occurrences. */
     protected val _onNewValue: MutableSharedFlow<Pair<Key, Value>> = MutableSharedFlow(extraBufferCapacity = flowsExtraBufferCapacity, onBufferOverflow = flowsBufferOverflow)
+    /** Publishes one event per inserted occurrence, without replay. */
     override val onNewValue: Flow<Pair<Key, Value>>
         get() = _onNewValue.asSharedFlow()
+    /** Receives individual removals, preserving repeated key-value pairs. */
     protected val _onValueRemoved: MutableSharedFlow<Pair<Key, Value>> = MutableSharedFlow(extraBufferCapacity = flowsExtraBufferCapacity, onBufferOverflow = flowsBufferOverflow)
+    /** Reports rows deleted by [remove] and occurrences lost when [set] replaces a list. */
     override val onValueRemoved: Flow<Pair<Key, Value>>
         get() = _onValueRemoved.asSharedFlow()
+    /** Receives a key when its whole list is cleared. */
     protected val _onDataCleared: MutableSharedFlow<Key> = MutableSharedFlow(extraBufferCapacity = flowsExtraBufferCapacity, onBufferOverflow = flowsBufferOverflow)
+    /** Reports whole-key clears. Replacements use [onValueRemoved] and [onNewValue] instead. */
     override val onDataCleared: Flow<Key>
         get() = _onDataCleared.asSharedFlow()
 
+    /** Assigns the columns for one occurrence of [v] under [k] in a single or batch insert statement. */
     protected abstract fun insert(k: Key, v: Value, it: UpdateBuilder<Int>)
 
+    /**
+     * Inserts one row per occurrence in list order within a transaction. Reports each successful insert
+     * through [onNewValue] after the transaction returns.
+     */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         transaction(database) {
             toAdd.keys.flatMap { k ->
@@ -49,6 +71,11 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
         }.forEach { _onNewValue.emit(it) }
     }
 
+    /**
+     * Reads and deletes the old rows for [toSet], then inserts all replacement rows in the same transaction.
+     * An empty list removes the key. Afterward, compares pair counts to emit only excess old occurrences
+     * through [onValueRemoved], followed by every inserted occurrence through [onNewValue].
+     */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         if (toSet.isEmpty()) return
         val prepreparedData = toSet.flatMap { (k, vs) ->
@@ -89,6 +116,7 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
         }
     }
 
+    /** Deletes every row for each supplied pair and emits it once per affected row. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
         transaction(database) {
             toRemove.flatMap { (k, values) ->
@@ -104,6 +132,7 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
         }
     }
 
+    /** Deletes all rows for [k] and emits [onDataCleared] even if the key had no rows. */
     override suspend fun clear(k: Key) {
         transaction(database) {
             deleteWhere { selectById(k) }

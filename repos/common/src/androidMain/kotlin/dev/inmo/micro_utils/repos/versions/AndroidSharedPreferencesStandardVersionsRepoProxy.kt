@@ -33,8 +33,15 @@ internal fun <T> Context.sharedPreferencesVersionsProxy(
     val prefix = "${name.length}:$name:"
 
     return object : StandardVersionsRepoProxy<T> {
+        /** Original storage object on which [StandardVersionsRepo] runs migration callbacks. */
         override val database: T = database
 
+        /**
+         * Reads the database-specific entry first. If only a legacy entry exists, moves it to the
+         * current database's key when SQLite confirms that the table exists.
+         *
+         * @return The stored or migrated version, or `null` if neither belongs to this database.
+         */
         override suspend fun getTableVersion(tableName: String): Int? {
             val key = "$prefix$tableName"
             val versions = preferences.all
@@ -66,6 +73,7 @@ internal fun <T> Context.sharedPreferencesVersionsProxy(
             return legacy
         }
 
+        /** Writes [version] under the database-specific key for [tableName] in a single edit. */
         override suspend fun updateTableVersion(
             tableName: String,
             version: Int
@@ -81,12 +89,9 @@ internal fun <T> Context.sharedPreferencesVersionsProxy(
 }
 
 /**
- * Will create [VersionsRepo] based on [T], but versions will be stored in [KeyValueRepo]
- *
- * @receiver Will be used to create [KeyValueBasedVersionsRepoProxy] via [keyValueStore] and pass it to [StandardVersionsRepo]
- *
- * @see [KeyValueBasedVersionsRepoProxy]
- * @see [keyValueStore]
+ * Runs migrations on [database] and stores versions in the private `SPVersionsRepo` preferences.
+ * Named SQLite helpers use database-specific keys and can claim legacy entries for existing tables.
+ * Other storage objects use the table name as the preference key.
  */
 inline fun <T> Context.versionsKeyValueRepo(
     database: T
@@ -97,22 +102,16 @@ inline fun <T> Context.versionsKeyValueRepo(
     )
 )
 /**
- * Will create [VersionsRepo] based on [SQLiteOpenHelper], but versions will be stored in [KeyValueRepo]
- *
- * @receiver Will be used to create [KeyValueRepo] via [keyValueStore] and pass it to [StandardVersionsRepo]
- *
- * @see [keyValueStore]
+ * Uses [versionsKeyValueRepo] for a SQLite helper. A named [database] scopes version entries by
+ * both database and table name. An unnamed helper shares table-name keys with other unnamed stores.
  */
 inline fun Context.versionsKeyValueRepoForSQL(
     database: SQLiteOpenHelper
 ) = versionsKeyValueRepo(database)
 
 /**
- * Will create [VersionsRepo] based on [SQLiteOpenHelper], but versions will be stored in [KeyValueRepo]
- *
- * @param context Will be used to create [KeyValueRepo] via [keyValueStore] and pass it to [StandardVersionsRepo]
- *
- * @see [keyValueStore]
+ * Creates the SQLite migration repository backed by [context]'s `SPVersionsRepo` preferences.
+ * The helper [database] supplies the database name and receives the migration callbacks.
  */
 inline fun versionsRepo(
     context: Context,

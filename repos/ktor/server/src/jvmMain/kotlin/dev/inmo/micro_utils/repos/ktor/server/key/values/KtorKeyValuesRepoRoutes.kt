@@ -5,6 +5,11 @@ import dev.inmo.micro_utils.repos.*
 import io.ktor.server.routing.Route
 import kotlinx.serialization.*
 
+/**
+ * Exposes [originalRepo] under this route through [configureReadKeyValuesRepoRoutes] and
+ * [configureWriteKeyValuesRepoRoutes]. [keyDeserializer] and [valueDeserializer] decode
+ * query parameters. Ktor handles list bodies and WebSocket event payloads separately.
+ */
 inline fun <reified Key : Any, reified Value : Any> Route.configureKeyValuesRepoRoutes (
     originalRepo: KeyValuesRepo<Key, Value>,
     noinline keyDeserializer: suspend (String) -> Key,
@@ -14,6 +19,10 @@ inline fun <reified Key : Any, reified Value : Any> Route.configureKeyValuesRepo
     configureWriteKeyValuesRepoRoutes(originalRepo)
 }
 
+/**
+ * Installs one-to-many queries, mutations and change streams with text keys and values
+ * decoded by [serialFormat] after Ktor has decoded the URL.
+ */
 inline fun <reified Key : Any, reified Value : Any> Route.configureKeyValuesRepoRoutes(
     originalRepo: KeyValuesRepo<Key, Value>,
     keySerializer: DeserializationStrategy<Key>,
@@ -29,6 +38,10 @@ inline fun <reified Key : Any, reified Value : Any> Route.configureKeyValuesRepo
     }
 )
 
+/**
+ * Installs one-to-many queries, mutations and change streams with binary keys and values
+ * decoded from hexadecimal query values by [serialFormat].
+ */
 inline fun <reified Key : Any, reified Value : Any> Route.configureKeyValuesRepoRoutes(
     originalRepo: KeyValuesRepo<Key, Value>,
     keySerializer: DeserializationStrategy<Key>,

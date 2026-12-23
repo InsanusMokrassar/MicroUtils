@@ -7,16 +7,17 @@ import dev.inmo.micro_utils.pagination.*
 import kotlinx.coroutines.flow.*
 
 /**
- * [Map]-based [ReadMapCRUDRepo]. All internal operations will be locked with [locker] (mostly with
- * [SmartRWLocker.withReadAcquire])
+ * Reads objects in the iteration order of the backing map's keys. Each page and its total are
+ * computed under a single read permit.
  *
- * **Warning**: It is not recommended to use constructor with both [Map] and [SmartRWLocker]. Besides, in case
- * you are using your own [Map] as a [map] you should be careful with operations on this [map]
+ * @param map Live mapping from IDs to stored objects.
+ * @param locker Lock to share with any writer that mutates [map].
  */
 class ReadMapCRUDRepo<ObjectType, IdType>(
     private val map: Map<IdType, ObjectType> = emptyMap(),
     private val locker: SmartRWLocker = SmartRWLocker()
 ) : ReadCRUDRepo<ObjectType, IdType> {
+    /** Selects a page of IDs, then resolves their non-null objects while retaining the full map size as the total. */
     override suspend fun getByPagination(pagination: Pagination): PaginationResult<ObjectType> {
         return locker.withReadAcquire {
             map.keys.drop(pagination.firstIndex).take(pagination.size).mapNotNull {
@@ -28,6 +29,7 @@ class ReadMapCRUDRepo<ObjectType, IdType>(
         }
     }
 
+    /** Slices the same key sequence as [getByPagination] without looking up the objects. */
     override suspend fun getIdsByPagination(pagination: Pagination): PaginationResult<IdType> {
         return locker.withReadAcquire {
             map.keys.drop(pagination.firstIndex).take(pagination.size).createPaginationResult(
@@ -37,44 +39,60 @@ class ReadMapCRUDRepo<ObjectType, IdType>(
         }
     }
 
+    /** Returns the stored object reference or `null` if [id] is absent. */
     override suspend fun getById(id: IdType): ObjectType? = locker.withReadAcquire {
         map[id]
     }
 
+    /** Checks key membership even if [id] maps to a null object. */
     override suspend fun contains(id: IdType): Boolean = locker.withReadAcquire {
         map.containsKey(id)
     }
 
+    /** Copies the ID mapping under a read permit, sharing the stored objects with the original map. */
     override suspend fun getAll(): Map<IdType, ObjectType> = locker.withReadAcquire {
         map.toMap()
     }
 
+    /** Reads the number of distinct IDs directly from the map size. */
     override suspend fun count(): Long = locker.withReadAcquire {
         map.size.toLong()
     }
 }
 
 /**
- * [MutableMap]-based [WriteMapCRUDRepo]. All internal operations will be locked with [locker] (mostly with
- * [SmartRWLocker.withWriteLock])
+ * Applies each batch under a write lock and publishes its results after releasing the lock.
+ * [createObject] and [updateObject] run inside the lock and must avoid reacquiring it.
+ * If a callback throws, earlier changes in the batch remain in the map and the batch emits no events.
  *
- * **Warning**: It is not recommended to use constructor with both [MutableMap] and [SmartRWLocker]. Besides, in case
- * you are using your own [MutableMap] as a [map] you should be careful with operations on this [map]
+ * @param map Storage updated in place by the repository.
+ * @param locker Lock to share with other readers and writers of [map].
  */
 abstract class WriteMapCRUDRepo<ObjectType, IdType, InputValueType>(
+    /** Live storage available to [createObject] and [updateObject] while the writer holds [locker]. */
     protected val map: MutableMap<IdType, ObjectType> = mutableMapOf(),
+    /** Guards each complete batch, including its callbacks. */
     protected val locker: SmartRWLocker = SmartRWLocker()
 ) : WriteCRUDRepo<ObjectType, IdType, InputValueType> {
+    /** Receives the objects returned by [create] in input order. */
     protected open val _newObjectsFlow: MutableSharedFlow<ObjectType> = MapsReposDefaultMutableSharedFlow()
+    /** Publishes each creation, including objects assigned an ID already in use. */
     override val newObjectsFlow: Flow<ObjectType> by lazy { _newObjectsFlow.asSharedFlow() }
+    /** Receives the final object for each ID updated by a call. */
     protected open val _updatedObjectsFlow: MutableSharedFlow<ObjectType> = MapsReposDefaultMutableSharedFlow()
+    /** Publishes the stored replacements after [update] releases the write lock. */
     override val updatedObjectsFlow: Flow<ObjectType> by lazy { _updatedObjectsFlow.asSharedFlow() }
+    /** Receives IDs whose removal returned a non-null object. */
     protected open val _deletedObjectsIdsFlow: MutableSharedFlow<IdType> = MapsReposDefaultMutableSharedFlow()
+    /** Publishes successful deletions in request order. */
     override val deletedObjectsIdsFlow: Flow<IdType> by lazy { _deletedObjectsIdsFlow.asSharedFlow() }
 
+    /** Builds the replacement for [id] from [newValue] and the latest stored [old] object. */
     protected abstract suspend fun updateObject(newValue: InputValueType, id: IdType, old: ObjectType): ObjectType
+    /** Chooses the ID and object to store for [newValue]. Reusing an ID overwrites its current object. */
     protected abstract suspend fun createObject(newValue: InputValueType): Pair<IdType, ObjectType>
 
+    /** Stores each [createObject] result in sequence, then emits and returns all created objects in input order. */
     override suspend fun create(values: List<InputValueType>): List<ObjectType> {
         return locker.withWriteLock {
             values.map {
@@ -87,6 +105,11 @@ abstract class WriteMapCRUDRepo<ObjectType, IdType, InputValueType>(
         }
     }
 
+    /**
+     * Applies [updateObject] only when [id] has a non-null object.
+     *
+     * @return The stored replacement, or `null` if the lookup failed or the callback returned `null`.
+     */
     override suspend fun update(id: IdType, value: InputValueType): ObjectType? {
         return locker.withWriteLock {
             val newValue = updateObject(value, id, map[id] ?: return@withWriteLock null)
@@ -99,6 +122,12 @@ abstract class WriteMapCRUDRepo<ObjectType, IdType, InputValueType>(
         }
     }
 
+    /**
+     * Applies updates in input order, skipping missing IDs and null objects. Each repeated ID sees
+     * the previous replacement from the same batch.
+     *
+     * @return The final object for each updated ID in order of first update, also emitted to [updatedObjectsFlow].
+     */
     override suspend fun update(values: List<UpdatedValuePair<IdType, InputValueType>>): List<ObjectType> {
         return locker.withWriteLock {
             val updated = mutableMapOf<IdType, ObjectType>()
@@ -117,6 +146,7 @@ abstract class WriteMapCRUDRepo<ObjectType, IdType, InputValueType>(
         }
     }
 
+    /** Removes [ids] in sequence and emits each non-null ID whose removal returned a non-null object. */
     override suspend fun deleteById(ids: List<IdType>) {
         locker.withWriteLock {
             ids.mapNotNull {
@@ -128,10 +158,10 @@ abstract class WriteMapCRUDRepo<ObjectType, IdType, InputValueType>(
 }
 
 /**
- * [MutableMap]-based [MapCRUDRepo]. All internal operations will be locked with [locker]
+ * Combines [ReadMapCRUDRepo] with the creation and update hooks of [WriteMapCRUDRepo].
  *
- * **Warning**: It is not recommended to use constructor with both [MutableMap] and [SmartRWLocker]. Besides, in case
- * you are using your own [MutableMap] as a [map] you should be careful with operations on this [map]
+ * @param map Storage shared by the reader and writer. Its key iteration order determines page order.
+ * @param locker Coordinates reads with mutations and the hooks that build objects.
  */
 abstract class MapCRUDRepo<ObjectType, IdType, InputValueType>(
     map: MutableMap<IdType, ObjectType>,
@@ -141,10 +171,12 @@ abstract class MapCRUDRepo<ObjectType, IdType, InputValueType>(
     WriteMapCRUDRepo<ObjectType, IdType, InputValueType>(map, locker)
 
 /**
- * [MutableMap]-based [MapCRUDRepo]. All internal operations will be locked with [locker]
+ * Creates a CRUD view of [map]. Both callbacks receive the live map under the write lock and
+ * can inspect the effects of earlier inputs in the batch.
  *
- * **Warning**: Besides, in case you are using your own [MutableMap] as a [map] you should be careful with operations
- * on this [map]
+ * @param updateCallback Builds the replacement from the input, ID and current object.
+ * @param locker Lock to use for any concurrent access to [map].
+ * @param createCallback Returns the ID and object to store for each input.
  */
 fun <ObjectType, IdType, InputValueType> MapCRUDRepo(
     map: MutableMap<IdType, ObjectType>,
@@ -152,17 +184,20 @@ fun <ObjectType, IdType, InputValueType> MapCRUDRepo(
     locker: SmartRWLocker = SmartRWLocker(),
     createCallback: suspend MutableMap<IdType, ObjectType>.(newValue: InputValueType) -> Pair<IdType, ObjectType>
 ) = object : MapCRUDRepo<ObjectType, IdType, InputValueType>(map, locker) {
+    /** Runs the supplied update callback against the map before replacing [old]. */
     override suspend fun updateObject(
         newValue: InputValueType,
         id: IdType,
         old: ObjectType
     ): ObjectType = map.updateCallback(newValue, id, old)
 
+    /** Lets the creation callback inspect existing IDs before the repository inserts its result. */
     override suspend fun createObject(newValue: InputValueType): Pair<IdType, ObjectType> = map.createCallback(newValue)
 }
 
 /**
- * [MutableMap]-based [MapCRUDRepo]. All internal operations will be locked with [locker]
+ * Starts with an empty insertion-ordered map. [createCallback] assigns IDs and [updateCallback]
+ * computes replacements for existing objects, both under the write lock of [locker].
  */
 fun <ObjectType, IdType, InputValueType> MapCRUDRepo(
     updateCallback: suspend MutableMap<IdType, ObjectType>.(newValue: InputValueType, id: IdType, old: ObjectType) -> ObjectType,
@@ -171,10 +206,8 @@ fun <ObjectType, IdType, InputValueType> MapCRUDRepo(
 ) = MapCRUDRepo(mutableMapOf(), updateCallback, locker, createCallback)
 
 /**
- * [MutableMap]-based [MapCRUDRepo]. All internal operations will be locked with [locker]
- *
- * **Warning**: Besides, in case you are using your own [MutableMap] as a [this] you should be careful with operations
- * on this [this]
+ * Exposes this map directly as a [MapCRUDRepo]. Both callbacks run on this map under [locker].
+ * Direct changes to the map bypass repository notifications.
  */
 fun <ObjectType, IdType, InputValueType> MutableMap<IdType, ObjectType>.asCrudRepo(
     updateCallback: suspend MutableMap<IdType, ObjectType>.(newValue: InputValueType, id: IdType, old: ObjectType) -> ObjectType,
