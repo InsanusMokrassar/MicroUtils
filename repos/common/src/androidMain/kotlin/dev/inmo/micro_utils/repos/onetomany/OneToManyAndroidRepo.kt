@@ -25,7 +25,8 @@ typealias KeyValuesAndroidRepo<Key, Value> = OneToManyAndroidRepo<Key, Value>
  * this ID to preserve insertion order, including duplicates. Lookups compare encoded strings, so
  * equal keys and values must have consistent encodings. Construction creates the table if missing.
  * Database operations use blocking transactions and publish changes after the transaction calls return.
- * The inherited [clearWithValue] finds matching keys and clears their entire lists one key at a time.
+ * Calls on this instance coordinate single-key operations by encoded key. Scans and multi-key writes
+ * cover the table. Existing SQLite transactions retain control of isolation.
  *
  * @param tableName SQLite table for the encoded key-value pairs.
  * @param keyAsString Encodes a key for storage and comparison in the `id` column.
@@ -42,6 +43,9 @@ class OneToManyAndroidRepo<Key, Value>(
     private val valueFromString: String.() -> Value,
     private val helper: SQLiteOpenHelper
 ) : KeyValuesRepo<Key, Value> {
+    /** Locks the count and page together, and releases writes before events reach collectors. */
+    private val repoLocker = AndroidRepoLocker(helper = helper)
+
     /** Receives successfully inserted pairs after [add] and [set]. */
     private val _onNewValue: MutableSharedFlow<Pair<Key, Value>> = MutableSharedFlow()
     /** Reports each new occurrence in insertion order, including duplicates, without replay. */
@@ -81,7 +85,7 @@ class OneToManyAndroidRepo<Key, Value>(
      */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         val added = mutableListOf<Pair<Key, Value>>()
-        helper.blockingWritableTransaction {
+        repoLocker.blockingWrite(key = toAdd.keys.singleOrNull()?.keyAsString()) {
             for ((k, values) in toAdd) {
                 values.forEach { v ->
                     insert(
@@ -104,7 +108,7 @@ class OneToManyAndroidRepo<Key, Value>(
 
     /** Deletes the rows for [k] and emits one clear event only if at least one row was deleted. */
     override suspend fun clear(k: Key) {
-        helper.blockingWritableTransaction {
+        repoLocker.blockingWrite(key = k.keyAsString()) {
             delete(tableName, "$idColumnName=?", arrayOf(k.keyAsString()))
         }.also {
             if (it > 0) {
@@ -121,7 +125,7 @@ class OneToManyAndroidRepo<Key, Value>(
      * @throws SQLiteException if SQLite fails to insert a replacement row.
      */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
-        val (clearedKeys, inserted) = helper.blockingWritableTransaction {
+        val (clearedKeys, inserted) = repoLocker.blockingWrite(key = toSet.keys.singleOrNull()?.keyAsString()) {
             toSet.mapNotNull { (k, _) ->
                 if (delete(tableName, "$idColumnName=?", arrayOf(k.keyAsString())) > 0) {
                     k
@@ -150,14 +154,14 @@ class OneToManyAndroidRepo<Key, Value>(
     }
 
     /** Tests for a row with the encoded key [k] using a one-row limit. */
-    override suspend fun contains(k: Key): Boolean = helper.blockingReadableTransaction {
+    override suspend fun contains(k: Key): Boolean = repoLocker.blockingRead(key = k.keyAsString()) {
         select(tableName, selection = "$idColumnName=?", selectionArgs = arrayOf(k.keyAsString()), limit = firstPageWithOneElementPagination.limitClause()).use {
             it.count > 0
         }
     }
 
     /** Checks for a single row matching the encoded forms of both [k] and [v]. */
-    override suspend fun contains(k: Key, v: Value): Boolean = helper.blockingReadableTransaction {
+    override suspend fun contains(k: Key, v: Value): Boolean = repoLocker.blockingRead(key = k.keyAsString()) {
         select(
             tableName,
             selection = "$idColumnName=? AND $valueColumnName=?",
@@ -169,7 +173,7 @@ class OneToManyAndroidRepo<Key, Value>(
     }
 
     /** Returns the full cursor count, including repeated occurrences under every key. */
-    override suspend fun count(): Long = helper.blockingReadableTransaction {
+    override suspend fun count(): Long = repoLocker.blockingRead {
         select(
             tableName
         ).use {
@@ -178,12 +182,20 @@ class OneToManyAndroidRepo<Key, Value>(
     }.toLong()
 
     /** Counts rows matching the encoded key [k], including duplicates. */
-    override suspend fun count(k: Key): Long = helper.blockingReadableTransaction {
+    override suspend fun count(k: Key): Long {
+        val key = k.keyAsString()
+        return repoLocker.read(key = key) {
+            countRows(key = key)
+        }
+    }
+
+    /** Counts rows with [key] while the calling method holds its read lock. */
+    private fun countRows(key: String): Long = helper.blockingReadableTransaction {
         select(
-            tableName,
+            table = tableName,
             columns = valueColumnArray,
             selection = "$idColumnName=?",
-            selectionArgs = arrayOf(k.keyAsString())
+            selectionArgs = arrayOf(key),
         ).use {
             it.count
         }
@@ -197,9 +209,10 @@ class OneToManyAndroidRepo<Key, Value>(
         k: Key,
         pagination: Pagination,
         reversed: Boolean
-    ): PaginationResult<Value> = count(k).let { count ->
+    ): PaginationResult<Value> = repoLocker.read(key = k.keyAsString()) {
+        val count = countRows(key = k.keyAsString())
         if (pagination.firstIndex >= count) {
-            return@let emptyList<Value>().createPaginationResult(
+            return@read emptyList<Value>().createPaginationResult(
                 pagination,
                 count
             )
@@ -227,6 +240,22 @@ class OneToManyAndroidRepo<Key, Value>(
         )
     }
 
+    /** Keeps all pages for one encoded key in the same read transaction. */
+    override suspend fun getAll(
+        k: Key,
+        reversed: Boolean,
+    ): List<Value> = repoLocker.readTransaction(key = k.keyAsString()) {
+        super<KeyValuesRepo>.getAll(
+            k = k,
+            reversed = reversed,
+        )
+    }
+
+    /** Holds a table read lock through key enumeration and all value pages. */
+    override suspend fun getAll(reverseLists: Boolean): Map<Key, List<Value>> = repoLocker.readTransaction {
+        super<KeyValuesRepo>.getAll(reverseLists = reverseLists)
+    }
+
     /** Reads a page from the distinct key cursor, reversing positions before applying the page bounds. */
     private fun Cursor.keyPage(
         pagination: Pagination,
@@ -252,7 +281,7 @@ class OneToManyAndroidRepo<Key, Value>(
     override suspend fun keys(
         pagination: Pagination,
         reversed: Boolean
-    ): PaginationResult<Key> = helper.blockingReadableTransaction {
+    ): PaginationResult<Key> = repoLocker.blockingRead {
         selectDistinct(
             tableName,
             idColumnArray
@@ -269,7 +298,7 @@ class OneToManyAndroidRepo<Key, Value>(
         v: Value,
         pagination: Pagination,
         reversed: Boolean
-    ): PaginationResult<Key> = helper.blockingReadableTransaction {
+    ): PaginationResult<Key> = repoLocker.blockingRead {
         selectDistinct(
             tableName,
             idColumnArray,
@@ -283,9 +312,40 @@ class OneToManyAndroidRepo<Key, Value>(
         }
     }
 
+    /**
+     * Finds and deletes every matching list under one table lock. Publish a single clear event
+     * per key after the transaction succeeds, including keys containing repeated matches.
+     */
+    override suspend fun clearWithValue(v: Value) {
+        val cleared = repoLocker.blockingWrite {
+            val keys = selectDistinct(
+                table = tableName,
+                columns = idColumnArray,
+                selection = "$valueColumnName=?",
+                selectionArgs = arrayOf(v.valueAsString()),
+            ).use { cursor ->
+                cursor.map { row ->
+                    row.getString(columnName = idColumnName)
+                }
+            }
+            keys.map { key ->
+                delete(
+                    tableName,
+                    "$idColumnName=?",
+                    arrayOf(key),
+                )
+                key.keyFromString()
+            }
+        }
+
+        for (key in cleared) {
+            _onDataCleared.emit(key)
+        }
+    }
+
     /** Deletes every occurrence of each requested pair and emits the pair once per deleted row. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
-        helper.blockingWritableTransaction {
+        repoLocker.blockingWrite(key = toRemove.keys.singleOrNull()?.keyAsString()) {
             toRemove.flatMap { (k, vs) ->
                 vs.flatMap { v ->
                     val deleted = delete(tableName, "$idColumnName=? AND $valueColumnName=?", arrayOf(k.keyAsString(), v.valueAsString()))
@@ -304,7 +364,7 @@ class OneToManyAndroidRepo<Key, Value>(
      * the same transaction. Emits each removed pair while preserving other values under the same keys.
      */
     override suspend fun removeWithValue(v: Value) {
-        helper.blockingWritableTransaction {
+        repoLocker.blockingWrite {
             val keys = select(tableName, idColumnArray, "$valueColumnName=?", arrayOf(v.valueAsString())).use { cursor ->
                 cursor.map { row ->
                     row.getString(columnName = idColumnName).keyFromString()

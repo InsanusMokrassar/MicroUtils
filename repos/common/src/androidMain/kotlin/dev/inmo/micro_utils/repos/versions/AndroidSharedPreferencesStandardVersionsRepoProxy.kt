@@ -5,6 +5,9 @@ package dev.inmo.micro_utils.repos.versions
 import android.content.Context
 import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.content.edit
+import dev.inmo.micro_utils.coroutines.SmartKeyRWLocker
+import dev.inmo.micro_utils.coroutines.lockerStripe
+import dev.inmo.micro_utils.coroutines.withWriteLock
 import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.keyvalue.keyValueStore
 
@@ -14,6 +17,8 @@ import dev.inmo.micro_utils.repos.keyvalue.keyValueStore
  *
  * A legacy version belongs to the first database that already contains the table.
  * Opening an empty database first must leave the legacy entry available to its owner.
+ * Each named database proxy coordinates lookups and changes per table. A lookup can move
+ * a legacy entry and therefore requires the same exclusive access as an explicit update.
  */
 @PublishedApi
 internal fun <T> Context.sharedPreferencesVersionsProxy(
@@ -33,6 +38,9 @@ internal fun <T> Context.sharedPreferencesVersionsProxy(
     val prefix = "${name.length}:$name:"
 
     return object : StandardVersionsRepoProxy<T> {
+        /** Protects the legacy lookup, ownership check and move from a concurrent table update. */
+        private val versions = SmartKeyRWLocker<Int>()
+
         /** Original storage object on which [StandardVersionsRepo] runs migration callbacks. */
         override val database: T = database
 
@@ -42,15 +50,17 @@ internal fun <T> Context.sharedPreferencesVersionsProxy(
          *
          * @return The stored or migrated version, or `null` if neither belongs to this database.
          */
-        override suspend fun getTableVersion(tableName: String): Int? {
+        override suspend fun getTableVersion(tableName: String): Int? = versions.withWriteLock(
+            key = tableName.lockerStripe(),
+        ) {
             val key = "$prefix$tableName"
-            val versions = preferences.all
-            val current = versions[key] as? Int
+            val entries = preferences.all
+            val current = entries[key] as? Int
             if (current != null) {
-                return current
+                return@withWriteLock current
             }
 
-            val legacy = versions[tableName] as? Int ?: return null
+            val legacy = entries[tableName] as? Int ?: return@withWriteLock null
             val exists = helper.readableDatabase.select(
                 table = "sqlite_master",
                 columns = arrayOf("name"),
@@ -60,7 +70,7 @@ internal fun <T> Context.sharedPreferencesVersionsProxy(
                 cursor.moveToFirst()
             }
             if (!exists) {
-                return null
+                return@withWriteLock null
             }
 
             preferences.edit {
@@ -70,14 +80,14 @@ internal fun <T> Context.sharedPreferencesVersionsProxy(
                 )
                 remove(tableName)
             }
-            return legacy
+            legacy
         }
 
         /** Writes [version] under the database-specific key for [tableName] in a single edit. */
         override suspend fun updateTableVersion(
             tableName: String,
             version: Int
-        ) {
+        ) = versions.withWriteLock(key = tableName.lockerStripe()) {
             preferences.edit {
                 putInt(
                     "$prefix$tableName",

@@ -1,7 +1,9 @@
 package dev.inmo.micro_utils.repos.cache.util
 
+import dev.inmo.micro_utils.coroutines.SmartKeyRWLocker
 import dev.inmo.micro_utils.coroutines.actor
 import dev.inmo.micro_utils.coroutines.runCatchingLogging
+import dev.inmo.micro_utils.coroutines.withWriteLock
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.KeyValuesRepo
 import dev.inmo.micro_utils.repos.set
@@ -28,6 +30,25 @@ internal suspend fun <Key, Value> KeyValuesRepo<Key, Value>.refreshCacheKey(
             k = key,
             v = values,
         )
+    }
+}
+
+/** Copy the current ordered list for [key] into [cache], evicting keys without values. */
+internal suspend fun <Key, Value> KeyValuesRepo<Key, Value>.refreshCacheKey(
+    key: Key,
+    cache: KeyValueRepo<Key, List<Value>>,
+    locker: SmartKeyRWLocker<Key>
+) {
+    val values = getAll(k = key)
+    locker.withWriteLock(key) {
+        if (values.isEmpty()) {
+            cache.unset(toUnset = listOf(element = key))
+        } else {
+            cache.set(
+                k = key,
+                v = values,
+            )
+        }
     }
 }
 

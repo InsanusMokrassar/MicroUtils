@@ -1,21 +1,22 @@
 package dev.inmo.micro_utils.repos.transforms.kvs
 
+import dev.inmo.micro_utils.coroutines.SmartKeyRWLocker
+import dev.inmo.micro_utils.coroutines.lockerStripe
+import dev.inmo.micro_utils.coroutines.withBatchWrite
+import dev.inmo.micro_utils.coroutines.withWriteLock
 import dev.inmo.micro_utils.pagination.utils.doForAllWithNextPaging
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.KeyValuesRepo
-import dev.inmo.micro_utils.repos.set
-import dev.inmo.micro_utils.repos.unset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlin.js.JsName
-import kotlin.jvm.JvmName
 
 /**
  * Updates each list by reading its iterable from [original], building a new list and
- * writing back the converted collection. These calls are separate. Concurrent writers
- * to the same key can overwrite each other's changes. Replacement uses the default
- * [KeyValuesRepo.set] sequence of comparison, clearing and appending.
+ * writing back the converted collection. Mutations through this adapter lock one stripe
+ * or the whole adapter for a scan or batch. Reads and direct calls to [original] rely
+ * on the underlying store and can observe intermediate steps of a replacement.
+ * Conversion callbacks must not reenter a write on the same adapter.
  *
  * @param original Repository holding one collection per key.
  * @param listToValuesIterable Converts a complete list for storage. Preserve order and
@@ -26,6 +27,9 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
     private val original: KeyValueRepo<Key, ValuesIterable>,
     private val listToValuesIterable: suspend (List<Value>) -> ValuesIterable
 ) : KeyValuesRepo<Key, Value>, ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable>(original) {
+    /** Coordinates read-modify-write operations independently of the original repository's lock. */
+    private val writes = SmartKeyRWLocker<Int>()
+
     /** Publishes newly stored elements to current collectors without replay. */
     private val _onNewValue = MutableSharedFlow<Pair<Key, Value>>()
     /** Publishes individual removals from this adapter without replay. */
@@ -41,25 +45,28 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
      * Collects matching keys before deleting any entries so that pagination stays stable.
      * Unsets those keys in one batch, discarding their entire collections.
      */
-    override suspend fun clearWithValue(v: Value) {
+    override suspend fun clearWithValue(v: Value) = writes.withWriteLock {
         val keys = mutableSetOf<Key>()
 
         doForAllWithNextPaging {
-            original.keys(it).also {
+            original.keys(pagination = it).also {
                 it.results.forEach {
-                    if (contains(it, v)) {
+                    if (contains(
+                        k = it,
+                        v = v
+                    )) {
                         keys.add(it)
                     }
                 }
             }
         }
 
-        original.unset(keys.toList())
+        original.unset(toUnset = keys.toList())
     }
 
     /** Deletes the backing entry at [k]. Its removal event reaches [onDataCleared]. */
-    override suspend fun clear(k: Key) {
-        original.unset(k)
+    override suspend fun clear(k: Key) = writes.withWriteLock(key = k.lockerStripe()) {
+        original.unset(toUnset = listOf(element = k))
     }
 
     /**
@@ -68,10 +75,19 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
      * A missing value produces no removal event.
      */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
+        writes.withBatchWrite(keys = toRemove.keys) {
+            removeLocked(toRemove = toRemove)
+        }.forEach {
+            _onValueRemoved.emit(value = it)
+        }
+    }
+
+    /** Mutates storage under the caller's write lock and defers event delivery until release. */
+    private suspend fun removeLocked(toRemove: Map<Key, List<Value>>): List<Pair<Key, Value>> {
         val removed = mutableListOf<Pair<Key, Value>>()
         original.set(
-            toRemove.mapNotNull { (k, removing) ->
-                val exists = original.get(k) ?: return@mapNotNull null
+            toSet = toRemove.mapNotNull { (k, removing) ->
+                val exists = original.get(k = k) ?: return@mapNotNull null
                 val (matching, remaining) = exists.partition {
                     it in removing
                 }
@@ -80,34 +96,48 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
                     k to it
                 }
                 if (remaining.isEmpty()) {
-                    original.unset(k)
+                    original.unset(toUnset = listOf(element = k))
                     return@mapNotNull null
                 }
                 k to listToValuesIterable(remaining)
             }.toMap()
         )
-        removed.forEach {
+        return removed
+    }
+
+    /** Holds the global write lock across discovery and removal, then publishes occurrences. */
+    override suspend fun removeWithValue(v: Value) {
+        writes.withWriteLock {
+            val toRemove = mutableMapOf<Key, List<Value>>()
+            doForAllWithNextPaging {
+                original.keys(pagination = it).also { page ->
+                    page.results.forEach { key ->
+                        val data = original.get(k = key) ?: return@forEach
+                        if (v in data) {
+                            toRemove[key] = listOf(element = v)
+                        }
+                    }
+                }
+            }
+            removeLocked(toRemove = toRemove)
+        }.forEach {
             _onValueRemoved.emit(value = it)
         }
     }
 
-    /** Scans all collections for [v] and passes the matching keys to [remove] in one batch. */
-    override suspend fun removeWithValue(v: Value) {
-        val toRemove = mutableMapOf<Key, List<Value>>()
-
-        doForAllWithNextPaging {
-            original.keys(it).also {
-                it.results.forEach {
-                    val data = original.get(it) ?: return@forEach
-
-                    if (v in data) {
-                        toRemove[it] = listOf(v)
-                    }
-                }
+    /** Keeps comparison, clearing and appending in one write section without nested locks. */
+    override suspend fun set(toSet: Map<Key, List<Value>>) {
+        writes.withBatchWrite(keys = toSet.keys) {
+            val changed = toSet.filter { (key, values) ->
+                if (values.isEmpty()) contains(k = key) else getAll(k = key) != values
             }
+            changed.keys.forEach {
+                original.unset(toUnset = listOf(element = it))
+            }
+            addLocked(toAdd = changed)
+        }.forEach {
+            _onNewValue.emit(value = it)
         }
-
-        remove(toRemove)
     }
 
     /**
@@ -116,11 +146,20 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
      * without a new suffix are skipped. Events follow the batch write.
      */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
+        writes.withBatchWrite(keys = toAdd.keys) {
+            addLocked(toAdd = toAdd)
+        }.forEach {
+            _onNewValue.emit(value = it)
+        }
+    }
+
+    /** Builds and persists the new lists under the caller's write lock. */
+    private suspend fun addLocked(toAdd: Map<Key, List<Value>>): List<Pair<Key, Value>> {
         val added = mutableListOf<Pair<Key, Value>>()
         original.set(
-            toAdd.mapNotNull { (k, adding) ->
+            toSet = toAdd.mapNotNull { (k, adding) ->
                 if (adding.isEmpty()) return@mapNotNull null
-                val previous = original.get(k)?.toList().orEmpty()
+                val previous = original.get(k = k)?.toList().orEmpty()
                 val stored = listToValuesIterable(previous + adding)
                 val appended = stored.drop(n = previous.size)
                 if (appended.isEmpty()) return@mapNotNull null
@@ -130,9 +169,6 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
                 k to stored
             }.toMap()
         )
-        added.forEach {
-            _onNewValue.emit(value = it)
-        }
+        return added
     }
-
 }

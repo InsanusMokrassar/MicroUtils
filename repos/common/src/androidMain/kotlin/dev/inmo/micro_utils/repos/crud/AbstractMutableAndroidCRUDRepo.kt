@@ -8,7 +8,8 @@ import kotlinx.coroutines.flow.*
 /**
  * Maps inputs to [ContentValues] and writes them to the SQLite table used by [AbstractAndroidCRUDRepo].
  * Creation reloads rows by the internal `_id` column, which must correspond to SQLite's returned row ID.
- * Updates and deletions use [idColumnName]. Writes and subsequent reads use separate transaction calls.
+ * Updates and deletions use [idColumnName]. Writes and subsequent reads use separate transaction calls
+ * under one lock on this instance. Events are emitted after release, so collectors can read the table.
  *
  * @param helper Opens the database and runs the repository's transactions.
  * @param replyInFlows Number of recent events replayed to new collectors of each change flow.
@@ -48,22 +49,24 @@ abstract class AbstractMutableAndroidCRUDRepo<ObjectType, IdType, InputValueType
      */
     override suspend fun create(values: List<InputValueType>): List<ObjectType> {
         val valuesContentValues = values.map { it.asContentValues() }
-        val indexes = helper.blockingWritableTransaction {
-            valuesContentValues.map {
-                insert(tableName, null, it)
+        return repoLocker.write {
+            val indexes = helper.blockingWritableTransaction {
+                valuesContentValues.map {
+                    insert(tableName, null, it)
+                }
             }
-        }
-        return helper.readableTransaction {
-            indexes.mapNotNullA { i ->
-                select(
-                    tableName,
-                    selection = "$internalId=?",
-                    selectionArgs = arrayOf(i.toString())
-                ).use { c ->
-                    if (c.moveToFirst()) {
-                        c.toObject()
-                    } else {
-                        null
+            helper.readableTransaction {
+                indexes.mapNotNullA { i ->
+                    select(
+                        tableName,
+                        selection = "$internalId=?",
+                        selectionArgs = arrayOf(i.toString())
+                    ).use { c ->
+                        if (c.moveToFirst()) {
+                            c.toObject()
+                        } else {
+                            null
+                        }
                     }
                 }
             }
@@ -77,7 +80,7 @@ abstract class AbstractMutableAndroidCRUDRepo<ObjectType, IdType, InputValueType
     /** Deletes each requested ID in one blocking transaction and emits only IDs whose deletion affected rows. */
     override suspend fun deleteById(ids: List<IdType>) {
         val deleted = mutableListOf<IdType>()
-        helper.blockingWritableTransaction {
+        repoLocker.blockingWrite(key = ids.singleOrNull()?.asId) {
             for (id in ids) {
                 delete(tableName, "$idColumnName=?", arrayOf(id.asId)).also {
                     if (it > 0) {
@@ -92,6 +95,14 @@ abstract class AbstractMutableAndroidCRUDRepo<ObjectType, IdType, InputValueType
     }
 
     /**
+     * Start the reload transaction before dispatching to [getById] so it joins the transaction
+     * without reacquiring the write lock. This preserves subclass overrides of the lookup.
+     */
+    private suspend fun reload(id: IdType): ObjectType? = helper.readableTransaction {
+        getById(id = id)
+    }
+
+    /**
      * Updates [id] in a blocking transaction when the mapped columns are nonempty, then calls [getById]
      * even if no SQL update ran.
      *
@@ -99,17 +110,19 @@ abstract class AbstractMutableAndroidCRUDRepo<ObjectType, IdType, InputValueType
      */
     override suspend fun update(id: IdType, value: InputValueType): ObjectType? {
         val asContentValues = value.asContentValues(id)
-        if (asContentValues.keySet().isNotEmpty()) {
-            helper.blockingWritableTransaction {
-                update(
-                    tableName,
-                    asContentValues,
-                    "$idColumnName=?",
-                    arrayOf(id.asId)
-                )
+        return repoLocker.write(key = id.asId) {
+            if (asContentValues.keySet().isNotEmpty()) {
+                helper.blockingWritableTransaction {
+                    update(
+                        tableName,
+                        asContentValues,
+                        "$idColumnName=?",
+                        arrayOf(id.asId)
+                    )
+                }
             }
-        }
-        return getById(id) ?.also {
+            reload(id = id)
+        }?.also {
             updateObjectsChannel.emit(it)
         }
     }
@@ -120,20 +133,22 @@ abstract class AbstractMutableAndroidCRUDRepo<ObjectType, IdType, InputValueType
      */
     override suspend fun update(values: List<UpdatedValuePair<IdType, InputValueType>>): List<ObjectType> {
         val contentValues = values.map { (id, value) -> id to value.asContentValues(id) }
-        helper.writableTransaction {
-            contentValues.forEach { (id, contentValues) ->
-                update(
-                    tableName,
-                    contentValues,
-                    "$idColumnName=?",
-                    arrayOf(id.asId)
-                )
+        return repoLocker.write(key = values.singleOrNull()?.first?.asId) {
+            helper.writableTransaction {
+                contentValues.forEach { (id, contentValues) ->
+                    update(
+                        tableName,
+                        contentValues,
+                        "$idColumnName=?",
+                        arrayOf(id.asId)
+                    )
+                }
             }
-        }
-        return values.distinctBy {
-            it.first
-        }.mapNotNullA {
-            getById(it.first)
+            values.distinctBy {
+                it.first
+            }.mapNotNullA {
+                reload(id = it.first)
+            }
         }.also {
             it.forEach {
                 updateObjectsChannel.emit(it)
@@ -142,5 +157,7 @@ abstract class AbstractMutableAndroidCRUDRepo<ObjectType, IdType, InputValueType
     }
 
     /** Opens an unbounded cursor in a blocking read transaction and returns its row count. */
-    override suspend fun count(): Long = helper.blockingReadableTransaction { select(tableName).use { it.count.toLong() } }
+    override suspend fun count(): Long = repoLocker.blockingRead {
+        this.count()
+    }
 }

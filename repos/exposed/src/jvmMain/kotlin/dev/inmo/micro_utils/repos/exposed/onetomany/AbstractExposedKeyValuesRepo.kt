@@ -1,5 +1,6 @@
 package dev.inmo.micro_utils.repos.exposed.onetomany
 
+import dev.inmo.micro_utils.pagination.utils.doAllWithCurrentPaging
 import dev.inmo.micro_utils.repos.KeyValuesRepo
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
@@ -13,7 +14,7 @@ import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
 /**
  * Stores a row for each value using a subclass-defined [insert] mapping. The table must accept duplicate
- * pairs. Each batch of additions, replacements or removals runs in one transaction. The inherited
+ * pairs. Each batch of additions, replacements or removals runs in one transaction.
  * [clearWithValue] clears each matching key separately.
  *
  * @param database Database used for all reads and writes.
@@ -137,5 +138,19 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
         transaction(database) {
             deleteWhere { selectById(k) }
         }.also { _onDataCleared.emit(k) }
+    }
+
+    /** Read the same page after each batch because clearing whole lists shifts later matches forward. */
+    override suspend fun clearWithValue(v: Value) {
+        doAllWithCurrentPaging { page ->
+            keys(
+                v = v,
+                pagination = page,
+            ).also { matches ->
+                matches.results.forEach { key ->
+                    clear(k = key)
+                }
+            }
+        }
     }
 }

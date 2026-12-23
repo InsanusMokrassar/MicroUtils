@@ -225,21 +225,6 @@ suspend inline fun <Key, Value> WriteKeyValuesRepo<Key, Value>.set(
  */
 interface KeyValuesRepo<Key, Value> : ReadKeyValuesRepo<Key, Value>, WriteKeyValuesRepo<Key, Value> {
     /**
-     * Clears each key containing [v] with all its values. The default rereads the same
-     * filtered page after clearing its keys so subsequent matches cannot be skipped.
-     */
-    override suspend fun clearWithValue(v: Value) {
-        doWithPagination {
-            val keysResult = keys(v, it)
-
-            keysResult.results.forEach { key ->
-                clear(k = key)
-            }
-
-            keysResult.currentPageIfNotEmpty()
-        }
-    }
-    /**
      * Removes only occurrences of [v]. The default scans key pages, collects matching keys
      * using [contains] and sends a single batch to [remove] after the scan.
      */

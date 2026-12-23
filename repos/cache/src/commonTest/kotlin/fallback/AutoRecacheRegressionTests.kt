@@ -11,6 +11,7 @@ import dev.inmo.micro_utils.repos.cache.fallback.ActionWrapper
 import dev.inmo.micro_utils.repos.cache.fallback.crud.AutoRecacheReadCRUDRepo
 import dev.inmo.micro_utils.repos.cache.fallback.keyvalue.AutoRecacheReadKeyValueRepo
 import dev.inmo.micro_utils.repos.cache.fallback.keyvalue.AutoRecacheWriteKeyValueRepo
+import dev.inmo.micro_utils.repos.cache.fallback.keyvalues.AutoRecacheKeyValuesRepo
 import dev.inmo.micro_utils.repos.cache.fallback.keyvalues.AutoRecacheReadKeyValuesRepo
 import dev.inmo.micro_utils.repos.cache.fallback.keyvalues.AutoRecacheWriteKeyValuesRepo
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -35,6 +36,33 @@ class AutoRecacheRegressionTests {
         } else {
             Result.success(value = block())
         }
+    }
+
+    /** A stale fallback match cannot select a source key for deletion when reads fail. */
+    @Test
+    fun clearWithValueUsesSourceMatchesDuringReadOutage() = runTest {
+        val source = MapKeyValuesRepo<Int, Int>()
+        val retained = mapOf(pair = 1 to listOf(element = 2))
+        source.set(toSet = retained + (3 to (1..2).toList()))
+        val cache = MapKeyValueRepo<Int, List<Int>>()
+        val repo = AutoRecacheKeyValuesRepo(
+            kvsRepo = source,
+            scope = backgroundScope,
+            kvCache = cache,
+            actionWrapper = offlineWhen {
+                true
+            },
+        )
+        repo.autoUpdateJob.cancel()
+        cache.set(toSet = mapOf(pair = 1 to listOf(element = 1)))
+
+        repo.clearWithValue(v = 1)
+
+        assertEquals(
+            expected = retained,
+            actual = source.getAll(),
+        )
+        assertFalse(actual = cache.contains(key = 1))
     }
 
     /** Filter six cached keys before paging. Bound the reads in case a page is requested indefinitely. */
@@ -294,6 +322,7 @@ class AutoRecacheRegressionTests {
         val repo = AutoRecacheWriteKeyValuesRepo(
             originalRepo = MapKeyValuesRepo<Int, Int>(),
             scope = backgroundScope,
+            kvCache = MapKeyValueRepo(),
         )
         val cleared = mutableListOf<Int>()
         repo.onDataCleared.onEach {

@@ -1,5 +1,7 @@
 package dev.inmo.micro_utils.repos.versions
 
+import dev.inmo.micro_utils.coroutines.SmartKeyRWLocker
+import dev.inmo.micro_utils.coroutines.withWriteLock
 import dev.inmo.micro_utils.repos.Repo
 
 /**
@@ -28,16 +30,21 @@ interface StandardVersionsRepoProxy<T> : Repo {
 
 /**
  * Runs creation and migration callbacks on [StandardVersionsRepoProxy.database] and saves
- * progress through [proxy] after each successful step. Calls for the same table must be
- * coordinated by the caller. This class adds no locking or transaction around the sequence.
+ * progress through [proxy] after each successful step. Calls through this instance serialize
+ * the whole migration for each table. Separate instances still need external coordination.
+ * Callbacks run under the lock and must not start a nested migration through this instance.
+ * A lock does not roll back database changes on failure.
  *
  * @param proxy Provides the migration target and its per-table version records.
  */
 class StandardVersionsRepo<T>(
     private val proxy: StandardVersionsRepoProxy<T>
 ) : VersionsRepo<T> {
+    /** Covers the initial read, callbacks and progress writes for one table. */
+    private val migrations = SmartKeyRWLocker<String>()
+
     /**
-     * Reads the version once. A missing record triggers [onCreate] followed by the step
+     * Reads the version once under the table lock. A missing record triggers [onCreate] followed by the step
      * from zero to one, even for a target below one. Each subsequent step calls [onUpdate]
      * before saving its version. A failure stops the loop and propagates to the caller.
      */
@@ -46,8 +53,8 @@ class StandardVersionsRepo<T>(
         version: Int,
         onCreate: suspend T.() -> Unit,
         onUpdate: suspend T.(from: Int, to: Int) -> Unit
-    ) {
-        var currentVersion = proxy.getTableVersion(tableName)
+    ) = migrations.withWriteLock(key = tableName) {
+        var currentVersion = proxy.getTableVersion(tableName = tableName)
         if (currentVersion == null) {
             proxy.database.onCreate()
         }
@@ -56,7 +63,10 @@ class StandardVersionsRepo<T>(
             currentVersion = oldVersion + 1
             proxy.database.onUpdate(oldVersion, currentVersion)
 
-            proxy.updateTableVersion(tableName, currentVersion)
+            proxy.updateTableVersion(
+                tableName = tableName,
+                version = currentVersion
+            )
         }
     }
 }

@@ -376,6 +376,9 @@ fun <Key, Value> WriteKeyValuesRepo<Key, Value>.caching(
  * values. A startup or manual reload preserves the reader's existing snapshot flag. A whole-map
  * read or key page can still trigger a complete load.
  *
+ * Writers on separate stripes may call the source concurrently. A source event subscriber
+ * can read this wrapper during a write and may still see the previous cached value.
+ *
  * @param kvsRepo Source of lists, mutations and change notifications.
  * @param kvCache Storage for all lists, with one entry per key and no eviction.
  * @param scope Owns the initial load, subscriptions and per-key refresh worker.
@@ -392,6 +395,9 @@ open class FullKeyValuesCacheRepo<Key,Value>(
 ) : KeyValuesRepo<Key, Value>,
     FullReadKeyValuesCacheRepo<Key, Value>(kvsRepo, kvCache, locker),
     WriteKeyValuesRepo<Key, Value> by kvsRepo {
+    /** Serializes source writes by key and reserves the shared lock for cache updates. */
+    private val writes = CacheWrites(cacheLock = locker)
+
     init {
         val initiallyLocked = locker.writeMutex.isLocked
         kvsRepo.observeKeyChanges(scope = scope) { key ->
@@ -428,10 +434,13 @@ open class FullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Reload the cache after removing [v] so retained siblings and empty keys match the source. */
+    /** Exclude other writers while removing [v] and reloading the remaining lists. */
     override suspend fun removeWithValue(v: Value) {
-        locker.withWriteLock {
-            kvsRepo.removeWithValue(v = v)
+        writes.update(
+            source = {
+                kvsRepo.removeWithValue(v = v)
+            }
+        ) {
             kvCache.actualizeAll(parentRepo = kvsRepo)
         }
     }
@@ -468,56 +477,71 @@ open class FullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Replace source lists and reload each affected key while holding the write lock. */
+    /** Replace the source lists and reload each affected key after all source events are accepted. */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
-        locker.withWriteLock {
-            kvsRepo.set(toSet)
+        writes.update(
+            keys = toSet.keys,
+            source = {
+                kvsRepo.set(toSet = toSet)
+            }
+        ) {
             refreshKeys(keys = toSet.keys)
         }
     }
 
-    /** Append to the source and reload its lists so existing and repeated values keep their order. */
+    /** Append to the source before locking the cache to mirror its complete updated lists. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
-        locker.withWriteLock {
-            kvsRepo.add(toAdd)
+        writes.update(
+            keys = toAdd.keys,
+            source = {
+                kvsRepo.add(toAdd = toAdd)
+            }
+        ) {
             refreshKeys(keys = toAdd.keys)
         }
     }
 
-    /**
-     * Remove values from the source, then drop all cached occurrences the source confirms are gone.
-     * Evict keys whose cached lists become empty.
-     */
+    /** Remove values before updating cached lists under exclusive cache access. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
-        locker.withWriteLock {
-            kvsRepo.remove(toRemove)
-            toRemove.forEach {
-                val filtered = it.value.filter { v ->
-                    !parentRepo.contains(it.key, v)
+        writes.update(
+            keys = toRemove.keys,
+            source = {
+                kvsRepo.remove(toRemove = toRemove)
+            }
+        ) {
+            toRemove.forEach { (key, values) ->
+                val filtered = values.filterNot { value ->
+                    parentRepo.contains(
+                        k = key,
+                        v = value
+                    )
                 }.ifEmpty {
                     return@forEach
                 }.toSet()
-                val resultList = (kvCache.get(it.key) ?: emptyList()) - filtered
+                val resultList = kvCache.get(k = key).orEmpty() - filtered
                 if (resultList.isEmpty()) {
-                    kvCache.unset(it.key)
+                    kvCache.unset(toUnset = listOf(element = key))
                 } else {
                     kvCache.set(
-                        it.key,
-                        resultList
+                        k = key,
+                        v = resultList
                     )
                 }
             }
         }
     }
 
-    /** Clear [k] in the source and evict it from the cache once the source confirms its absence. */
+    /** Clear [k] in the source and evict it once the source confirms its absence. */
     override suspend fun clear(k: Key) {
-        locker.withWriteLock {
-            kvsRepo.clear(k)
-            if (parentRepo.contains(k)) {
-                return@withWriteLock
+        writes.update(
+            keys = listOf(element = k),
+            source = {
+                kvsRepo.clear(k = k)
             }
-            kvCache.unset(k)
+        ) {
+            if (!parentRepo.contains(k = k)) {
+                kvCache.unset(toUnset = listOf(element = k))
+            }
         }
     }
 }

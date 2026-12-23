@@ -2,6 +2,10 @@ package dev.inmo.micro_utils.repos
 
 import dev.inmo.micro_utils.common.Warning
 import dev.inmo.micro_utils.common.filename
+import dev.inmo.micro_utils.coroutines.SmartKeyRWLocker
+import dev.inmo.micro_utils.coroutines.lockerStripe
+import dev.inmo.micro_utils.coroutines.withReadAcquire
+import dev.inmo.micro_utils.coroutines.withWriteLock
 import dev.inmo.micro_utils.pagination.*
 import dev.inmo.micro_utils.pagination.utils.paginate
 import kotlinx.coroutines.*
@@ -19,22 +23,31 @@ private inline val String.isAbsolute
  * Exposes directory entries by name. Reads return live [File] paths and perform filesystem
  * operations on the caller's thread. Listings include subdirectories and treat a null listing as empty.
  *
+ * @param locker Coordinates path lookups and directory listings with the paired writer.
  * @param folder Directory to list. Construction attempts to create it and any missing parents.
  */
-class FileReadKeyValueRepo(
-    private val folder: File
+class FileReadKeyValueRepo internal constructor(
+    private val folder: File,
+    private val locker: SmartKeyRWLocker<Int>
 ) : ReadKeyValueRepo<String, File> {
+    /** Creates an independent reader. [FileKeyValueRepo] shares a lock between its two delegates. */
+    constructor(folder: File) : this(
+        folder = folder,
+        locker = SmartKeyRWLocker()
+    )
+
     init {
         folder.mkdirs()
     }
 
     /** Resolves [k] against the directory and returns the path if it exists, including a directory path. */
-    override suspend fun get(k: String): File? {
-        val file = File(folder, k)
-        if (file.exists()) {
-            return file
+    override suspend fun get(k: String): File? = locker.withReadAcquire(key = k.lockerStripe()) {
+        File(
+            folder,
+            k
+        ).takeIf {
+            it.exists()
         }
-        return null
     }
 
     /** Resolves the names in the requested [keys] page without opening the files. */
@@ -44,9 +57,17 @@ class FileReadKeyValueRepo(
         }
     }
 
-    /** Sorts direct entry names lexicographically and applies [reversed] before selecting the page. */
-    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<String> {
-        return folder.list().orEmpty().sorted().paginate(pagination, reversed)
+    /** Lists and sorts a stable directory under one global read permit before paging. */
+    override suspend fun keys(
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<String> {
+        return locker.withReadAcquire {
+            folder.list().orEmpty().sorted().paginate(
+                with = pagination,
+                reversed = reversed
+            )
+        }
     }
 
     /**
@@ -58,23 +79,33 @@ class FileReadKeyValueRepo(
         v: File,
         pagination: Pagination,
         reversed: Boolean
-    ): PaginationResult<String> {
+    ): PaginationResult<String> = locker.withReadAcquire(key = v.name.lockerStripe()) {
         if (v.absoluteFile.parentFile != folder.absoluteFile || !v.isFile) {
-            return emptyPaginationResult(basePagination = pagination)
+            emptyPaginationResult(basePagination = pagination)
+        } else {
+            listOf(element = v.name).paginate(with = pagination)
         }
-        return listOf(element = v.name).paginate(with = pagination)
     }
 
     /** Tests existence using the same path resolution as [get]. */
-    override suspend fun contains(key: String): Boolean {
-        return File(folder, key).exists()
+    override suspend fun contains(key: String): Boolean = locker.withReadAcquire(key = key.lockerStripe()) {
+        File(
+            folder,
+            key
+        ).exists()
     }
 
     /** Indexes one unsorted directory listing by entry name, including file extensions. */
-    override suspend fun getAll(): Map<String, File> = (folder.listFiles() ?.toList() ?: emptyList()).associateBy { it.filename.name }
+    override suspend fun getAll(): Map<String, File> = locker.withReadAcquire {
+        folder.listFiles().orEmpty().associateBy {
+            it.filename.name
+        }
+    }
 
     /** Counts direct entries, returning zero if the directory cannot be listed. */
-    override suspend fun count(): Long = folder.list() ?.size ?.toLong() ?: 0L
+    override suspend fun count(): Long = locker.withReadAcquire {
+        folder.list() ?.size ?.toLong() ?: 0L
+    }
 }
 
 /**
@@ -95,6 +126,9 @@ class FileWriteKeyValueRepo(
     private val folder: File,
     filesChangedProcessingScope: CoroutineScope? = null
 ) : WriteKeyValueRepo<String, File> {
+    /** Protects direct child names. Copies between entries and directory-wide operations lock all names. */
+    internal val locker = SmartKeyRWLocker<Int>()
+
     /** Receives destination paths from [set] and optional filesystem events. */
     private val _onNewValue = MutableSharedFlow<Pair<String, File>>()
     /** Publishes the entry name and file for local writes and observed creations or modifications without replay. */
@@ -161,84 +195,131 @@ class FileWriteKeyValueRepo(
     }
 
     /**
-     * Launches one copy per entry in the caller's context and waits for the jobs to finish.
-     * Each copy overwrites the target unless the canonical paths coincide. An existing target
-     * is reported even when the copy was skipped. The batch has no rollback or guaranteed event order.
+     * Starts one copy per entry. Independent names can proceed together. A source inside
+     * this directory takes the global lock so another copy cannot replace it while in use.
+     * A successful copy or a self-assignment emits its path after releasing the lock.
      */
-    override suspend fun set(toSet: Map<String, File>) {
-        val scope = CoroutineScope(currentCoroutineContext())
-        toSet.map { (filename, fileSource) ->
-            scope.launch {
-                val file = File(folder, filename)
-
-                if (fileSource.canonicalFile != file.canonicalFile) {
-                    fileSource.copyTo(file, overwrite = true)
+    override suspend fun set(toSet: Map<String, File>) = coroutineScope {
+        toSet.forEach { (name, source) ->
+            launch {
+                val file = File(
+                    folder,
+                    name
+                )
+                val from = source.canonicalFile
+                val copy = {
+                    if (from != file.canonicalFile) {
+                        source.copyTo(
+                            target = file,
+                            overwrite = true
+                        )
+                    }
+                    check(value = file.exists()) {
+                        "Can't create file $file with new content"
+                    }
                 }
-                if (!file.exists()) {
-                    error("Can't create file $file with new content")
+                if (from.startsWith(other = folder.canonicalFile)) {
+                    locker.withWriteLock(action = copy)
+                } else {
+                    locker.withWriteLock(
+                        key = name.lockerStripe(),
+                        action = copy
+                    )
                 }
-                _onNewValue.emit(filename to file)
+                _onNewValue.emit(value = name to file)
             }
-        }.joinAll()
+        }
     }
 
-    /**
-     * Attempts non-recursive deletion in request order. Successful deletions are recorded for the watcher
-     * under the same lock as the delete, then reported to [onValueRemoved]. Failed deletes emit nothing.
-     */
+    /** Keeps the deletion and watcher accounting indivisible. The caller owns the entry lock. */
+    private fun deleteEntry(file: File): Boolean = synchronized(this) {
+        if (!file.delete()) return@synchronized false
+        localDeletes?.let { pending ->
+            pending[file.name] = (pending[file.name] ?: 0) + 1
+        }
+        true
+    }
+
+    /** Serializes each deletion with copies to that name. Only successful deletions emit. */
     override suspend fun unset(toUnset: List<String>) {
-        toUnset.forEach {
-            val file = File(folder, it)
-            synchronized(this) {
-                if (!file.delete()) return@forEach
-                localDeletes?.let { pending ->
-                    pending[it] = (pending[it] ?: 0) + 1
-                }
+        toUnset.forEach { name ->
+            val deleted = locker.withWriteLock(key = name.lockerStripe()) {
+                deleteEntry(
+                    file = File(
+                        folder,
+                        name
+                    )
+                )
             }
-            _onValueRemoved.emit(it)
+            if (deleted) _onValueRemoved.emit(value = name)
         }
     }
 
-    /** Calls [unset] with the names of regular files whose absolute parent matches the storage directory. */
+    /** Checks each direct child and deletes it under the same write lock. */
     override suspend fun unsetWithValues(toUnset: List<File>) {
-        val keys = toUnset.mapNotNull { v ->
-            v.name.takeIf {
-                v.absoluteFile.parentFile == folder.absoluteFile && v.isFile
+        toUnset.forEach { file ->
+            val deleted = locker.withWriteLock(key = file.name.lockerStripe()) {
+                file.absoluteFile.parentFile == folder.absoluteFile && file.isFile && deleteEntry(file = file)
             }
+            if (deleted) _onValueRemoved.emit(value = file.name)
         }
-        unset(keys)
+    }
+
+    /** Excludes other repository operations across listing and deletion, then publishes the removed names. */
+    internal suspend fun clearDirectory() {
+        locker.withWriteLock {
+            folder.listFiles().orEmpty().mapNotNull { file ->
+                if (file.isDirectory) {
+                    file.deleteRecursively()
+                    null
+                } else {
+                    file.name.takeIf {
+                        deleteEntry(file = file)
+                    }
+                }
+            }
+        }.forEach {
+            _onValueRemoved.emit(value = it)
+        }
     }
 }
 
 /**
- * Shares a directory between [FileReadKeyValueRepo] and [FileWriteKeyValueRepo]. Values are
- * paths to entries on disk. Supply trusted file names as keys because paths are resolved directly.
+ * Shares one lock between the reader and writer for a directory. Use trusted direct file
+ * names. Returned paths remain live. Direct filesystem access, aliases and other repository
+ * instances are outside this instance's lock.
  *
  * @param folder Storage directory whose contents, including subdirectories, are subject to [clear].
- * @param filesChangedProcessingScope Optional scope for watching direct entries. Android requires API 26 or later.
+ * @param writer Delegate that owns the lock and the optional watcher.
  */
 @Warning("Files watching will not correctly works on Android Platform with version of API lower than API 26")
 @Suppress("DELEGATED_MEMBER_HIDES_SUPERTYPE_OVERRIDE")
-class FileKeyValueRepo(
-    private val folder: File,
-    filesChangedProcessingScope: CoroutineScope? = null
+class FileKeyValueRepo private constructor(
+    folder: File,
+    private val writer: FileWriteKeyValueRepo
 ) : KeyValueRepo<String, File>,
-    WriteKeyValueRepo<String, File> by FileWriteKeyValueRepo(folder, filesChangedProcessingScope),
-    ReadKeyValueRepo<String, File> by FileReadKeyValueRepo(folder) {
+    WriteKeyValueRepo<String, File> by writer,
+    ReadKeyValueRepo<String, File> by FileReadKeyValueRepo(
+        folder = folder,
+        locker = writer.locker
+    ) {
     /**
-     * Lists the directory on [Dispatchers.IO] and deletes its contents, keeping the root directory.
-     * Files go through [unset] for removal notifications. Subdirectories are deleted recursively
-     * without explicit per-file events. Failed deletion results are ignored.
+     * @param folder Directory shared between the delegates.
+     * @param filesChangedProcessingScope Lifetime of the optional watcher. Android requires API 26 or later.
      */
-    override suspend fun clear() {
-        withContext(Dispatchers.IO) {
-            folder.listFiles() ?.forEach { file ->
-                if (file.isDirectory) {
-                    file.deleteRecursively()
-                } else {
-                    unset(toUnset = listOf(element = file.name))
-                }
-            }
-        }
+    constructor(
+        folder: File,
+        filesChangedProcessingScope: CoroutineScope? = null
+    ) : this(
+        folder = folder,
+        writer = FileWriteKeyValueRepo(
+            folder = folder,
+            filesChangedProcessingScope = filesChangedProcessingScope
+        )
+    )
+
+    /** Recursively removes children on [Dispatchers.IO] and reports regular file deletions after unlocking. */
+    override suspend fun clear() = withContext(context = Dispatchers.IO) {
+        writer.clearDirectory()
     }
 }

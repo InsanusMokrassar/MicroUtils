@@ -1,18 +1,14 @@
 package dev.inmo.micro_utils.repos.transforms.kv
 
-import dev.inmo.micro_utils.pagination.FirstPagePagination
+import dev.inmo.micro_utils.coroutines.SmartKeyRWLocker
+import dev.inmo.micro_utils.coroutines.withBatchWrite
+import dev.inmo.micro_utils.coroutines.withReadAcquire
+import dev.inmo.micro_utils.coroutines.withWriteLock
 import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.pagination.PaginationResult
-import dev.inmo.micro_utils.pagination.changeResults
-import dev.inmo.micro_utils.pagination.changeResultsUnchecked
-import dev.inmo.micro_utils.pagination.utils.doForAllWithNextPaging
-import dev.inmo.micro_utils.pagination.utils.optionallyReverse
-import dev.inmo.micro_utils.pagination.utils.paginate
+import dev.inmo.micro_utils.pagination.utils.doAllWithCurrentPaging
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.KeyValuesRepo
-import dev.inmo.micro_utils.repos.ReadKeyValueRepo
-import dev.inmo.micro_utils.repos.ReadKeyValuesRepo
-import dev.inmo.micro_utils.repos.transforms.kvs.ReadKeyValuesFromKeyValueRepo
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
@@ -21,13 +17,42 @@ import kotlinx.coroutines.flow.merge
 /**
  * Treats each list in [original] as one value. Assignments replace complete lists and
  * deletions clear the corresponding keys. Change notifications rebuild the current list
- * from individual element events.
+ * from individual element events. Value pages and scans hold a global
+ * read permit across the separate delegate calls. Changes made directly through the
+ * underlying repository bypass this coordination.
  *
  * @param original Repository that owns the lists and publishes changes to them.
  */
 open class KeyValueFromKeyValuesRepo<Key, Value>(
     private val original: KeyValuesRepo<Key, Value>
 ) : KeyValueRepo<Key, List<Value>>, ReadKeyValueFromKeyValuesRepo<Key, Value>(original) {
+    /** Prevents writes during multi-call page assembly and bulk deletion. */
+    private val locker = SmartKeyRWLocker<Int>()
+
+    /** Resolves a page while its keys remain stable against this adapter's writers. */
+    override suspend fun values(
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<List<Value>> = locker.withReadAcquire {
+        super.values(
+            pagination = pagination,
+            reversed = reversed
+        )
+    }
+
+    /** Scans matching keys while holding a single permit for the entire scan. */
+    override suspend fun keys(
+        v: List<Value>,
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<Key> = locker.withReadAcquire {
+        super<ReadKeyValueFromKeyValuesRepo>.keys(
+            v = v,
+            pagination = pagination,
+            reversed = reversed
+        )
+    }
+
     /**
      * Merges addition and removal events and rereads the affected list for each event.
      * Missing keys are skipped. A batch can produce several events with the same final list.
@@ -41,15 +66,51 @@ open class KeyValueFromKeyValuesRepo<Key, Value>(
     /** Forwards whole-key clear events directly, including clears during a list replacement. */
     override val onValueRemoved: Flow<Key> = original.onDataCleared
 
-    /** Clears each requested list in a separate call to the backing repository. */
+    /** Clears the requested lists under one write lock, even for repeated keys. */
     override suspend fun unset(toUnset: List<Key>) {
-        toUnset.forEach {
-            original.clear(it)
+        locker.withBatchWrite(keys = toUnset) {
+            toUnset.forEach {
+                original.clear(k = it)
+            }
         }
     }
 
-    /** Passes the full batch to the backing repository. An empty replacement deletes its key. */
+    /** Keeps writers from replacing a matched list between the scan and the clear. */
+    override suspend fun unsetWithValues(toUnset: List<List<Value>>) {
+        locker.withWriteLock {
+            toUnset.forEach { values ->
+                doAllWithCurrentPaging { page ->
+                    super<ReadKeyValueFromKeyValuesRepo>.keys(
+                        v = values,
+                        pagination = page,
+                        reversed = false
+                    ).also { matches ->
+                        matches.results.forEach {
+                            original.clear(k = it)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Prevents writers through this adapter from extending a clear in progress. */
+    override suspend fun clear() {
+        locker.withWriteLock {
+            doAllWithCurrentPaging { page ->
+                original.keys(pagination = page).also { keys ->
+                    keys.results.forEach {
+                        original.clear(k = it)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Replaces one list under a stripe lock or multiple lists under the global lock. */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
-        original.set(toSet)
+        locker.withBatchWrite(keys = toSet.keys) {
+            original.set(toSet = toSet)
+        }
     }
 }

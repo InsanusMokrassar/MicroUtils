@@ -8,6 +8,7 @@ import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.pagination.PaginationResult
 import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
+import dev.inmo.micro_utils.repos.cache.full.CacheWrites
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -139,6 +140,9 @@ fun <Key, Value> WriteKeyValueRepo<Key, Value>.directlyCached(
  * events. The initial refresh runs in the background unless skipped. Removal by value relies on
  * the event collector, so its effects can reach the cache after the call returns.
  *
+ * Writers on separate stripes may call the source concurrently. A source event subscriber
+ * can read this wrapper during a write and may still see the previous cached value.
+ *
  * @param kvRepo Source of snapshots, writes and notifications.
  * @param kvCache Holds all entries used for reads, with no eviction.
  * @param scope Owns the initial refresh and change subscriptions.
@@ -160,6 +164,9 @@ open class DirectFullKeyValueCacheRepo<Key, Value>(
         scope
     ),
     DirectFullReadKeyValueCacheRepo<Key, Value>(kvRepo, kvCache, locker) {
+    /** Serializes source writes by key and reserves the shared lock for cache updates. */
+    private val writes = CacheWrites(cacheLock = locker)
+
     init {
         if (!skipStartInvalidate) {
             scope.launchLoggingDropExceptions {
@@ -190,37 +197,51 @@ open class DirectFullKeyValueCacheRepo<Key, Value>(
         kvCache.actualizeAll(parentRepo, locker)
     }
 
-    /** Clear the source and then the cache directly, outside the shared lock. */
+    /** Exclude overlapping writes across the source clear and the removal of cached entries. */
     override suspend fun clear() {
-        kvRepo.clear()
-        kvCache.clear()
+        writes.update(
+            source = {
+                kvRepo.clear()
+            }
+        ) {
+            kvCache.clear()
+        }
     }
 
-    /** Delegate value-based deletion to [kvRepo]. The removal subscription updates cached keys. */
-    override suspend fun unsetWithValues(toUnset: List<Value>) = kvRepo.unsetWithValues(toUnset)
+    /** The removal subscription evicts the keys after the source publishes its events. */
+    override suspend fun unsetWithValues(toUnset: List<Value>) {
+        writes.updateSource {
+            kvRepo.unsetWithValues(toUnset = toUnset)
+        }
+    }
 
-    /**
-     * Write through to the source and cache the submitted values only for keys the source confirms
-     * are present. Both steps hold the write lock.
-     */
+    /** Let subscribers read during source publication, then cache the confirmed assignments. */
     override suspend fun set(toSet: Map<Key, Value>) {
-        locker.withWriteLock {
-            kvRepo.set(toSet)
+        writes.update(
+            keys = toSet.keys,
+            source = {
+                kvRepo.set(toSet = toSet)
+            }
+        ) {
             kvCache.set(
-                toSet.filter {
-                    parentRepo.contains(it.key)
+                toSet = toSet.filter {
+                    parentRepo.contains(key = it.key)
                 }
             )
         }
     }
 
-    /** Remove keys from the source and evict only those it confirms are absent, under the write lock. */
+    /** Evict keys only after deletion and source confirmation, without blocking subscribers. */
     override suspend fun unset(toUnset: List<Key>) {
-        locker.withWriteLock {
-            kvRepo.unset(toUnset)
+        writes.update(
+            keys = toUnset,
+            source = {
+                kvRepo.unset(toUnset = toUnset)
+            }
+        ) {
             kvCache.unset(
-                toUnset.filter {
-                    !parentRepo.contains(it)
+                toUnset = toUnset.filter {
+                    !parentRepo.contains(key = it)
                 }
             )
         }

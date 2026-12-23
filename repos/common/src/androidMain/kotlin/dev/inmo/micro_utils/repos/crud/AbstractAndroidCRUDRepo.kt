@@ -17,7 +17,9 @@ val <T> T.asId: String
 /**
  * Queries a SQLite table through [helper] and decodes each cursor row with subclass-provided mappings.
  * The table must already exist and [idColumnName] must identify a single row using its [asId] encoding.
- * Page queries use SQLite's result order without an explicit `ORDER BY`.
+ * Page queries use SQLite's result order without an explicit `ORDER BY`. On this instance, ID
+ * lookups share a lock with writes to that ID, and table scans wait for all writers. An existing
+ * SQLite transaction controls its own isolation.
  *
  * @param helper Opens the database and provides the transactions used to read the table.
  */
@@ -25,6 +27,9 @@ abstract class AbstractAndroidCRUDRepo<ObjectType, IdType>(
     /** Subclasses can use this helper to run additional queries against the same database. */
     protected val helper: StandardSQLHelper
 ) : ReadCRUDRepo<ObjectType, IdType> {
+    /** Shared by the read implementation and [AbstractMutableAndroidCRUDRepo] for the same table. */
+    internal val repoLocker = AndroidRepoLocker(helper = helper.sqlOpenHelper)
+
     /** Name of the existing SQLite table containing the objects. */
     protected abstract val tableName: String
     /** Column matched against the string representation of a public object ID. */
@@ -39,7 +44,7 @@ abstract class AbstractAndroidCRUDRepo<ObjectType, IdType>(
     }.toLong()
 
     /** Runs a blocking query using the encoded [id] and tests whether the cursor has any rows. */
-    override suspend fun contains(id: IdType): Boolean = helper.blockingReadableTransaction {
+    override suspend fun contains(id: IdType): Boolean = repoLocker.blockingRead(key = id.asId) {
         select(
             tableName,
             null,
@@ -51,7 +56,7 @@ abstract class AbstractAndroidCRUDRepo<ObjectType, IdType>(
     }
 
     /** Maps each cursor row to its ID and object during a single table scan. */
-    override suspend fun getAll(): Map<IdType, ObjectType> = helper.readableTransaction {
+    override suspend fun getAll(): Map<IdType, ObjectType> = repoLocker.readTransaction {
         select(
             tableName,
             null,
@@ -64,7 +69,7 @@ abstract class AbstractAndroidCRUDRepo<ObjectType, IdType>(
     }.toMap()
 
     /** Limits the ID lookup to one row and returns its decoded object, or `null` for an empty cursor. */
-    override suspend fun getById(id: IdType): ObjectType? = helper.readableTransaction {
+    override suspend fun getById(id: IdType): ObjectType? = repoLocker.readTransaction(key = id.asId) {
         select(
             tableName,
             selection = "$idColumnName=?",
@@ -81,7 +86,7 @@ abstract class AbstractAndroidCRUDRepo<ObjectType, IdType>(
 
     /** Applies a SQLite limit and offset, then counts all rows in the same transaction even for an empty page. */
     override suspend fun getByPagination(pagination: Pagination): PaginationResult<ObjectType> {
-        return helper.readableTransaction {
+        return repoLocker.readTransaction {
             select(
                 tableName,
                 limit = pagination.limitClause()
@@ -101,7 +106,7 @@ abstract class AbstractAndroidCRUDRepo<ObjectType, IdType>(
 
     /** Decodes only IDs for the requested slice and reports the full table size even for an empty page. */
     override suspend fun getIdsByPagination(pagination: Pagination): PaginationResult<IdType> {
-        return helper.readableTransaction {
+        return repoLocker.readTransaction {
             select(
                 tableName,
                 limit = pagination.limitClause()

@@ -5,48 +5,71 @@ import dev.inmo.micro_utils.repos.KeyValuesRepo
 import dev.inmo.micro_utils.repos.MapKeyValueRepo
 import dev.inmo.micro_utils.repos.WriteKeyValuesRepo
 import dev.inmo.micro_utils.repos.cache.fallback.ActionWrapper
+import dev.inmo.micro_utils.repos.cache.fallback.FallbackStorage
 import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
 import dev.inmo.micro_utils.repos.cache.util.refreshCacheKey
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.sync.withLock
-import kotlin.time.Duration.Companion.seconds
 
 /**
  * Shares fallback lists between a reader and writer. Source changes queue per-key reloads
  * that use the same mutex as periodic snapshots. An event arriving during a snapshot can
  * therefore refresh the affected list once that snapshot has been installed. Writes still
- * require a successful source call.
+ * require a successful source call. For [clearWithValue], the source selects the keys to
+ * delete. The writer then evicts matching fallback lists without using them to select source keys.
  *
  * @param kvsRepo Supplies lists, handles writes and publishes changed keys.
  * @param scope Owns the periodic refresh, subscriptions and per-key refresh worker.
- * @param kvCache Holds the ordered lists shared by the read and write delegates.
+ * @param fallback Holds the ordered lists shared by the read and write delegates.
  * @param recacheDelay Milliseconds to wait after each background refresh attempt.
  * @param actionWrapper Controls source reads requested by callers. Background refreshes bypass it.
  */
 @Suppress("DEPRECATION")
-open class AutoRecacheKeyValuesRepo<Id, RegisteredObject>(
+open class AutoRecacheKeyValuesRepo<Id, RegisteredObject> private constructor(
     protected val kvsRepo: KeyValuesRepo<Id, RegisteredObject>,
     scope: CoroutineScope,
-    kvCache: KeyValueRepo<Id, List<RegisteredObject>> = MapKeyValueRepo(),
-    recacheDelay: Long = 60.seconds.inWholeMilliseconds,
-    actionWrapper: ActionWrapper = ActionWrapper.Direct
-) : AutoRecacheReadKeyValuesRepo<Id, RegisteredObject> (
-    kvsRepo,
-    scope,
-    kvCache,
-    recacheDelay,
-    actionWrapper
+    fallback: FallbackStorage<Id, List<RegisteredObject>>,
+    recacheDelay: Long,
+    actionWrapper: ActionWrapper,
+) : AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
+    originalRepo = kvsRepo,
+    scope = scope,
+    fallback = fallback,
+    recacheDelay = recacheDelay,
+    actionWrapper = actionWrapper,
 ),
-    WriteKeyValuesRepo<Id, RegisteredObject> by AutoRecacheWriteKeyValuesRepo(kvsRepo, scope, kvCache, observeChanges = false),
+    WriteKeyValuesRepo<Id, RegisteredObject> by AutoRecacheWriteKeyValuesRepo(
+        originalRepo = kvsRepo,
+        scope = scope,
+        fallback = fallback,
+        observeChanges = false,
+    ),
     KeyValuesRepo<Id, RegisteredObject> {
+    /** Share one fallback lock between reads, writes and source subscriptions. */
+    constructor(
+        kvsRepo: KeyValuesRepo<Id, RegisteredObject>,
+        scope: CoroutineScope,
+        kvCache: KeyValueRepo<Id, List<RegisteredObject>> = MapKeyValueRepo(),
+        recacheDelay: Long = 60.seconds.inWholeMilliseconds,
+        actionWrapper: ActionWrapper = ActionWrapper.Direct,
+    ) : this(
+        kvsRepo = kvsRepo,
+        scope = scope,
+        fallback = FallbackStorage(storage = kvCache),
+        recacheDelay = recacheDelay,
+        actionWrapper = actionWrapper,
+    )
 
     init {
         kvsRepo.observeKeyChanges(scope = scope) { key ->
             refreshMutex.withLock {
-                kvsRepo.refreshCacheKey(
-                    key = key,
-                    cache = kvCache,
-                )
+                fallback.write(key = key) {
+                    kvsRepo.refreshCacheKey(
+                        key = key,
+                        cache = kvCache,
+                    )
+                }
             }
         }
     }
@@ -67,12 +90,4 @@ open class AutoRecacheKeyValuesRepo<Id, RegisteredObject>(
         kvCache: KeyValueRepo<Id, List<RegisteredObject>> = MapKeyValueRepo(),
         recacheDelay: Long = 60.seconds.inWholeMilliseconds
     ) : this(originalRepo, scope, kvCache, recacheDelay, ActionWrapper.Timeouted(originalCallTimeoutMillis))
-
-    /**
-     * Repeatedly page matching keys through this reader and clear each entire list, including
-     * all values that share a key with [v].
-     */
-    override suspend fun clearWithValue(v: RegisteredObject) {
-        super.clearWithValue(v)
-    }
 }
