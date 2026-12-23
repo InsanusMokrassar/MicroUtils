@@ -1,5 +1,6 @@
 package dev.inmo.micro_utils.repos.cache.fallback.keyvalues
 
+import dev.inmo.micro_utils.coroutines.runCatchingLogging
 import dev.inmo.micro_utils.coroutines.runCatchingSafely
 import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.pagination.PaginationResult
@@ -11,6 +12,7 @@ import dev.inmo.micro_utils.repos.MapKeyValueRepo
 import dev.inmo.micro_utils.repos.ReadKeyValuesRepo
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.fallback.ActionWrapper
+import dev.inmo.micro_utils.repos.cache.util.PARTIAL_KVS_CACHE_WARNING
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
 import dev.inmo.micro_utils.repos.cache.FallbackCacheRepo
 import dev.inmo.micro_utils.repos.set
@@ -18,8 +20,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.time.Duration.Companion.seconds
 
+/** Periodically refresh a fallback list without access to source notifications. */
+@Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use AutoRecacheKeyValuesRepo with a KeyValuesRepo.")
 open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
     protected val originalRepo: ReadKeyValuesRepo<Id, RegisteredObject>,
     protected val scope: CoroutineScope,
@@ -27,6 +33,9 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
     protected val recacheDelay: Long = 60.seconds.inWholeMilliseconds,
     protected val actionWrapper: ActionWrapper = ActionWrapper.Direct
 ) : ReadKeyValuesRepo<Id, RegisteredObject>, FallbackCacheRepo {
+    /** Keep a slow snapshot from replacing a more recent per-key refresh. */
+    internal val refreshMutex = Mutex()
+
     val autoUpdateJob = scope.launch {
         while (isActive) {
             actualizeAll()
@@ -43,9 +52,12 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
         recacheDelay: Long = 60.seconds.inWholeMilliseconds
     ) : this(originalRepo, scope, kvCache, recacheDelay, ActionWrapper.Timeouted(originalCallTimeoutMillis))
 
+    /** Serialize the entire snapshot read and replacement with notification processing. */
     protected open suspend fun actualizeAll(): Result<Unit> {
-        return runCatchingSafely {
-            kvCache.actualizeAll(originalRepo)
+        return runCatchingLogging {
+            refreshMutex.withLock {
+                kvCache.actualizeAll(parentRepo = originalRepo)
+            }
         }
     }
 

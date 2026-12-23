@@ -10,12 +10,17 @@ import dev.inmo.micro_utils.pagination.utils.*
 import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.util.ActualizeAllClearMode
+import dev.inmo.micro_utils.repos.cache.util.PARTIAL_KVS_CACHE_WARNING
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
+import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
+import dev.inmo.micro_utils.repos.cache.util.refreshCacheKey
 import dev.inmo.micro_utils.repos.transforms.kvs.asKeyValuesRepo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 
+/** A read-only source cannot notify the cache about changes. */
+@Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use FullKeyValuesCacheRepo with a KeyValuesRepo.")
 open class FullReadKeyValuesCacheRepo<Key,Value>(
     protected val parentRepo: ReadKeyValuesRepo<Key, Value>,
     protected val kvCache: KeyValueRepo<Key, List<Value>>,
@@ -221,11 +226,15 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
     }
 }
 
+/** Create a read-only cache without automatic source notifications. */
+@Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use FullKeyValuesCacheRepo with a KeyValuesRepo.")
 fun <Key, Value> ReadKeyValuesRepo<Key, Value>.cached(
     kvCache: KeyValueRepo<Key, List<Value>>,
     locker: SmartRWLocker = SmartRWLocker(),
 ) = FullReadKeyValuesCacheRepo(this, kvCache, locker)
 
+/** A write-only source cannot supply the current list after an external write. */
+@Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use FullKeyValuesCacheRepo with a KeyValuesRepo.")
 open class FullWriteKeyValuesCacheRepo<Key,Value>(
     parentRepo: WriteKeyValuesRepo<Key, Value>,
     protected val kvCache: KeyValueRepo<Key, List<Value>>,
@@ -333,12 +342,19 @@ open class FullWriteKeyValuesCacheRepo<Key,Value>(
     }
 }
 
+/** Create a write cache without guaranteed reconciliation of external writes. */
+@Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use FullKeyValuesCacheRepo with a KeyValuesRepo.")
 fun <Key, Value> WriteKeyValuesRepo<Key, Value>.caching(
     kvCache: KeyValueRepo<Key, List<Value>>,
     scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
     locker: SmartRWLocker = SmartRWLocker(),
 ) = FullWriteKeyValuesCacheRepo(this, kvCache, scope, locker)
 
+/**
+ * Refresh changed keys from [kvsRepo] while [scope] is active. External writes become visible
+ * after notification processing, even when [skipStartInvalidate] disables the initial snapshot.
+ */
+@Suppress("DEPRECATION")
 open class FullKeyValuesCacheRepo<Key,Value>(
     protected val kvsRepo: KeyValuesRepo<Key, Value>,
     kvCache: KeyValueRepo<Key, List<Value>>,
@@ -349,9 +365,19 @@ open class FullKeyValuesCacheRepo<Key,Value>(
     FullReadKeyValuesCacheRepo<Key, Value>(kvsRepo, kvCache, locker),
     WriteKeyValuesRepo<Key, Value> by kvsRepo {
     init {
+        val initiallyLocked = locker.writeMutex.isLocked
+        kvsRepo.observeKeyChanges(scope = scope) { key ->
+            locker.withWriteLock {
+                kvsRepo.refreshCacheKey(
+                    key = key,
+                    cache = kvCache,
+                )
+            }
+        }
+
         if (!skipStartInvalidate) {
             scope.launchLoggingDropExceptions {
-                if (locker.writeMutex.isLocked) {
+                if (initiallyLocked) {
                     initialInvalidate()
                 } else {
                     invalidate()
@@ -389,23 +415,22 @@ open class FullKeyValuesCacheRepo<Key,Value>(
             locker.unlockWrite()
         }
     }
+
+    /** Serialize a full reload with key refreshes so an older snapshot cannot overwrite a newer notification. */
     @OverrideRequireManualInvalidation
     override suspend fun invalidate() {
-        kvCache.actualizeAll(parentRepo, locker = locker)
+        locker.withWriteLock {
+            kvCache.actualizeAll(parentRepo = kvsRepo)
+        }
     }
 
     /** Copy the stored lists while holding the write lock, evicting keys cleared by an empty replacement. */
     private suspend fun refreshKeys(keys: Set<Key>) {
         keys.forEach { key ->
-            val values = kvsRepo.getAll(k = key)
-            if (values.isEmpty()) {
-                kvCache.unset(toUnset = listOf(element = key))
-            } else {
-                kvCache.set(
-                    k = key,
-                    v = values,
-                )
-            }
+            kvsRepo.refreshCacheKey(
+                key = key,
+                cache = kvCache,
+            )
         }
     }
 

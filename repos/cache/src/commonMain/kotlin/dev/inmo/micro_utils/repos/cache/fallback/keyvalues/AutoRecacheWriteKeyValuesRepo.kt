@@ -1,20 +1,37 @@
 package dev.inmo.micro_utils.repos.cache.fallback.keyvalues
 
-import dev.inmo.micro_utils.coroutines.subscribeLoggingDropExceptions
 import dev.inmo.micro_utils.pagination.utils.doForAllWithNextPaging
 import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.FallbackCacheRepo
+import dev.inmo.micro_utils.repos.cache.util.PARTIAL_KVS_CACHE_WARNING
+import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
+import dev.inmo.micro_utils.repos.cache.util.refreshCacheKey
 import dev.inmo.micro_utils.repos.pagination.maxPagePagination
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 
-open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject>(
+/** A write-only source cannot supply the current list after an external write. */
+@Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use AutoRecacheKeyValuesRepo with a KeyValuesRepo.")
+open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> (
     protected val originalRepo: WriteKeyValuesRepo<Id, RegisteredObject>,
     protected val scope: CoroutineScope,
-    protected val kvCache: KeyValueRepo<Id, List<RegisteredObject>> = MapKeyValueRepo()
+    protected val kvCache: KeyValueRepo<Id, List<RegisteredObject>>,
+    observeChanges: Boolean = true,
 ) : WriteKeyValuesRepo<Id, RegisteredObject>, FallbackCacheRepo {
+    /** Standalone writers can reconcile events only when the source also implements [KeyValuesRepo]. */
+    constructor(
+        originalRepo: WriteKeyValuesRepo<Id, RegisteredObject>,
+        scope: CoroutineScope,
+        kvCache: KeyValueRepo<Id, List<RegisteredObject>> = MapKeyValueRepo(),
+    ) : this(
+        originalRepo = originalRepo,
+        scope = scope,
+        kvCache = kvCache,
+        observeChanges = true,
+    )
+
     override val onValueRemoved: Flow<Pair<Id, RegisteredObject>>
         get() = originalRepo.onValueRemoved
 
@@ -25,29 +42,15 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject>(
     override val onDataCleared: Flow<Id>
         get() = originalRepo.onDataCleared
 
-    /** Reconcile notifications with the latest readable list. Write-only sources use direct updates. */
-    private suspend fun refresh(key: Id) {
-        if (originalRepo is KeyValuesRepo<Id, RegisteredObject>) {
-            storeValues(
-                key = key,
-                values = originalRepo.getAll(k = key),
-            )
+    init {
+        if (observeChanges && originalRepo is KeyValuesRepo<Id, RegisteredObject>) {
+            originalRepo.observeKeyChanges(scope = scope) { key ->
+                originalRepo.refreshCacheKey(
+                    key = key,
+                    cache = kvCache,
+                )
+            }
         }
-    }
-
-    /** A later write can already have recreated the cleared key. */
-    private val onDataClearedListeningJob = originalRepo.onDataCleared.subscribeLoggingDropExceptions(scope = scope) {
-        refresh(key = it)
-    }
-
-    /** Reload after removal so a later addition is preserved. */
-    private val onRemovingUpdatesListeningJob = originalRepo.onValueRemoved.subscribeLoggingDropExceptions(scope = scope) {
-        refresh(key = it.first)
-    }
-
-    /** Repeated values and delayed notifications are both represented by the final snapshot. */
-    private val onNewAndUpdatedObjectsListeningJob = originalRepo.onNewValue.subscribeLoggingDropExceptions(scope = scope) {
-        refresh(key = it.first)
     }
 
     /** Keep the fallback entry absent when a replacement or removal leaves no values. */
