@@ -5,6 +5,8 @@ import dev.inmo.micro_utils.coroutines.SmartRWLocker
 import dev.inmo.micro_utils.coroutines.waitWriteUnlock
 import dev.inmo.micro_utils.coroutines.withBatchWrite
 import dev.inmo.micro_utils.coroutines.withWriteLock
+import dev.inmo.micro_utils.repos.KeyValueRepo
+import dev.inmo.micro_utils.repos.KeyValuesRepo
 
 /**
  * Orders source mutations and their cache updates without holding a reader's lock while the
@@ -22,6 +24,28 @@ internal class CacheWrites(private val cacheLock: SmartRWLocker) {
         writers.withWriteLock {
             cacheLock.waitWriteUnlock()
             source()
+        }
+    }
+
+    /**
+     * Delegate key selection to [source]. A read through a fallback can identify unrelated
+     * keys during an outage, so use local matches only to evict lists from [cache].
+     */
+    suspend fun <Key, Value> clearWithValue(
+        source: KeyValuesRepo<Key, Value>,
+        cache: KeyValueRepo<Key, List<Value>>,
+        value: Value,
+    ) {
+        update(
+            source = {
+                source.clearWithValue(v = value)
+            }
+        ) {
+            cache.unset(
+                toUnset = cache.getAll().filterValues {
+                    value in it
+                }.keys.toList()
+            )
         }
     }
 

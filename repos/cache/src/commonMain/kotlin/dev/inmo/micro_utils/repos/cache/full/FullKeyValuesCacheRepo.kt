@@ -17,7 +17,6 @@ import dev.inmo.micro_utils.repos.cache.util.refreshCacheKey
 import dev.inmo.micro_utils.repos.transforms.kvs.asKeyValuesRepo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.*
 
 /**
  * Caches complete lists for individual keys and tracks separately whether all keys have been
@@ -31,11 +30,20 @@ import kotlinx.coroutines.flow.*
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use FullKeyValuesCacheRepo with a KeyValuesRepo.")
 open class FullReadKeyValuesCacheRepo<Key,Value>(
     protected val parentRepo: ReadKeyValuesRepo<Key, Value>,
-    protected val kvCache: KeyValueRepo<Key, List<Value>>,
+    kvCache: KeyValueRepo<Key, List<Value>>,
     protected val locker: SmartRWLocker = SmartRWLocker(),
 ) : ReadKeyValuesRepo<Key, Value>, FullCacheRepo {
-    /** Guarded by [locker]. A cached list for one key cannot establish completeness. */
-    private var snapshotLoaded = false
+    /** Coordinates complete list loads with individual updates through [kvCache]. */
+    private val snapshot = FullCacheSnapshot(
+        storage = kvCache,
+        locker = locker,
+        load = {
+            parentRepo.getAll()
+        },
+    )
+
+    /** Share mutation tracking with the writer and the source event collector. */
+    protected val kvCache: KeyValueRepo<Key, List<Value>> = snapshot
 
     /**
      * Try [action] under a read permit. When it returns an absent result, release the permit,
@@ -74,15 +82,9 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Fetch the full map outside the lock, then replace the cache and mark the snapshot complete. */
+    /** Reload all lists without overwriting updates completed during the source read. */
     protected open suspend fun actualizeAll() {
-        val snapshot = parentRepo.getAll()
-        locker.withWriteLock {
-            kvCache.actualizeAll {
-                snapshot
-            }
-            snapshotLoaded = true
-        }
+        snapshot.refresh()
     }
 
     /** Page a cached list locally. On a miss, request the source page and separately load the whole list. */
@@ -115,32 +117,24 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
      * without changing the cached order or the order of keys.
      */
     override suspend fun getAll(reverseLists: Boolean): Map<Key, List<Value>> {
-        val snapshot = doOrTakeAndActualizeWithWriteLock(
-            {
-                if (snapshotLoaded) getAll().optional else Optional.absent()
-            },
-            { getAll() },
-            { values ->
-                kvCache.actualizeAll(clearMode = ActualizeAllClearMode.BeforeSet) { values }
-                snapshotLoaded = true
-            }
-        )
-
+        val lists = snapshot.read {
+            getAll()
+        }
         return if (reverseLists) {
-            snapshot.mapValues { it.value.reversed() }
+            lists.mapValues { it.value.reversed() }
         } else {
-            snapshot
+            lists
         }
     }
 
-    /** Use the source page and load a full snapshot until the cache can serve all key pages locally. */
-    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<Key> {
-        return doOrTakeAndActualize(
-            {
-                if (snapshotLoaded) keys(pagination, reversed).optional else Optional.absent()
-            },
-            { parentRepo.keys(pagination, reversed) },
-            { actualizeAll() }
+    /** Use the complete cache's key order for all pages, including the first. */
+    override suspend fun keys(
+        pagination: Pagination,
+        reversed: Boolean,
+    ): PaginationResult<Key> = snapshot.read {
+        keys(
+            pagination = pagination,
+            reversed = reversed,
         )
     }
 
@@ -171,24 +165,21 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
         { if (it) actualizeKey(k) }
     )
 
-    /**
-     * Filter a complete cached key set by list membership before ordering and paging. Query the
-     * source for a partial snapshot or an empty page and refresh all entries on a non-empty result.
-     */
+    /** Filter the complete key sequence before reversing and paging it, even on a cache miss. */
     override suspend fun keys(
         v: Value,
         pagination: Pagination,
-        reversed: Boolean
-    ): PaginationResult<Key> = doOrTakeAndActualize(
-        {
-            if (!snapshotLoaded) return@doOrTakeAndActualize Optional.absent()
-
-            getAllWithNextPaging { keys(it) }.filter { get(it) ?.contains(v) == true }
-                .paginate(pagination, reversed).takeIf { it.results.isNotEmpty() }.optionalOrAbsentIfNull
-        },
-        { keys(v, pagination, reversed) },
-        { if (it.results.isNotEmpty()) actualizeAll() }
-    )
+        reversed: Boolean,
+    ): PaginationResult<Key> = snapshot.read {
+        getAllWithNextPaging {
+            keys(pagination = it)
+        }.filter {
+            get(k = it) ?.contains(v) == true
+        }.paginate(
+            with = pagination,
+            reversed = reversed,
+        )
+    }
 
     /** Reload all lists and enable local key pages and whole-map reads. */
     @OverrideRequireManualInvalidation
@@ -207,10 +198,8 @@ fun <Key, Value> ReadKeyValuesRepo<Key, Value>.cached(
 /**
  * Forwards writes to the source and maintains one ordered list per key in [kvCache].
  *
- * With a [KeyValuesRepo] source, each observed change triggers an asynchronous reload of
- * the affected list. A write can finish before the cache updates. Events emitted before
- * the subscriptions start can be missed, leaving a key absent or stale until a later refresh.
- * Call [invalidate] to reload all lists after a missed event.
+ * With a [KeyValuesRepo] source, subscriptions start immediately and refresh changed
+ * lists by key. A write can finish before the asynchronous refresh reaches the cache.
  *
  * With a write-only source, the wrapper skips subscriptions and applies each operation to
  * the source and then to the cache under one write lock. Changes made directly to the
@@ -250,25 +239,19 @@ open class FullWriteKeyValuesCacheRepo<Key,Value>(
         null
     }
 
-    /** Reloads the current list on each addition. Null for a write-only source. */
-    protected val onNewJob = refresh ?.let { refresh ->
-        parentRepo.onNewValue.onEach {
-            refresh(it.first)
-        }.launchIn(scope)
-    }
-    /** Reloads the remaining list on each removal. Null for a write-only source. */
-    protected val onRemoveJob = refresh ?.let { refresh ->
-        parentRepo.onValueRemoved.onEach {
-            refresh(it.first)
-        }.launchIn(scope)
+    /** Only a readable source can supply a fresh list for a pending notification. */
+    private val subscriptions = refresh ?.let {
+        writer.observeKeyChanges(
+            scope = scope,
+            refresh = it,
+        )
     }
 
-    /** Rereads a cleared key in case it has already been repopulated. Null for a write-only source. */
-    private val onDataClearedJob = refresh ?.let { refresh ->
-        parentRepo.onDataCleared.onEach {
-            refresh(it)
-        }.launchIn(scope = scope)
-    }
+    /** Subscribe to additions when the source supports reads. */
+    protected val onNewJob = subscriptions ?.get(index = 0)
+
+    /** Subscribe to removals when the source supports reads. */
+    protected val onRemoveJob = subscriptions ?.get(index = 1)
 
     /** Replace the list through [kvCacheAsKeyValues] or clear [key] when [values] is empty. */
     private suspend fun storeValues(
@@ -404,7 +387,7 @@ open class FullKeyValuesCacheRepo<Key,Value>(
             locker.withWriteLock {
                 kvsRepo.refreshCacheKey(
                     key = key,
-                    cache = kvCache,
+                    cache = this@FullKeyValuesCacheRepo.kvCache,
                 )
             }
         }
@@ -420,18 +403,13 @@ open class FullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /**
-     * Read the same page of matching source keys after each batch of clears. Removing entire
-     * lists shifts later matches into that page, including keys with other values alongside [v].
-     */
+    /** Let the source select its own matches, then evict only matching lists from the local cache. */
     override suspend fun clearWithValue(v: Value) {
-        doAllWithCurrentPaging {
-            kvsRepo.keys(v, it).also { page ->
-                page.results.forEach {
-                    clear(k = it)
-                }
-            }
-        }
+        writes.clearWithValue(
+            source = kvsRepo,
+            cache = kvCache,
+            value = v,
+        )
     }
 
     /** Exclude other writers while removing [v] and reloading the remaining lists. */

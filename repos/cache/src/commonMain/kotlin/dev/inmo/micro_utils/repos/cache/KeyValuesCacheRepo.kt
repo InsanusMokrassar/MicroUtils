@@ -9,9 +9,10 @@ import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.cache.KVCache
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
+import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
+import dev.inmo.micro_utils.repos.cache.util.refreshCacheKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.*
 
 /**
  * Stores complete ordered lists for individual keys. The source supplies key pages, counts
@@ -104,48 +105,32 @@ open class KeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Reload a cached list after an addition so repeated values reflect the current source list. */
-    protected val onNewJob = parentRepo.onNewValue.onEach { (k, _) ->
-        refreshCachedKey(k = k)
-    }.launchIn(scope)
+    /** Reload the current list for any change, including a removal followed by another append. */
+    private val subscriptions = writer.observeKeyChanges(
+        scope = scope,
+        refresh = ::refreshCachedKey,
+    )
 
-    /** Preserve cache misses and avoid creating an entry for a removed key. */
+    /** Subscription to additions for individual keys. */
+    protected val onNewJob = subscriptions[0]
+
+    /** Subscription to removals of individual values. */
+    protected val onRemoveJob = subscriptions[1]
+
+    /** Subscription to whole-list clears. */
+    protected val onDataClearedJob = subscriptions[2]
+
+    /** Leave uncached keys alone so a background update cannot load an unrelated list. */
     private suspend fun refreshCachedKey(k: Key) {
         locker.withWriteLock {
-            if (!kvCache.contains(key = k)) return@withWriteLock
-            val values = parentRepo.getAll(k = k)
-            if (values.isEmpty()) {
-                kvCache.unset(toUnset = listOf(element = k))
-            } else {
-                kvCache.set(
-                    k = k,
-                    v = values,
+            if (kvCache.contains(key = k)) {
+                writer.refreshCacheKey(
+                    key = k,
+                    cache = kvCache,
                 )
             }
         }
     }
-
-    /** Remove all occurrences of the reported value and evict the key if its list becomes empty. */
-    protected val onRemoveJob = parentRepo.onValueRemoved.onEach { (k, v) ->
-        locker.withWriteLock {
-            val remaining = kvCache.get(k)?.minus(setOf(v)) ?: return@onEach
-            if (remaining.isEmpty()) {
-                kvCache.unset(toUnset = listOf(element = k))
-                return@onEach
-            }
-
-            kvCache.set(
-                k,
-                remaining
-            )
-        }
-    }.launchIn(scope)
-    /** Evict the entire cached list on a source clear event. */
-    protected val onDataClearedJob = parentRepo.onDataCleared.onEach {
-        locker.withWriteLock {
-            kvCache.unset(it)
-        }
-    }.launchIn(scope)
 }
 
 /** Cache lists on demand and keep loaded keys up to date through change subscriptions in [scope]. */

@@ -10,11 +10,10 @@ import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.full.CacheWrites
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
+import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
 
 /**
  * Answers all reads, including misses and empty pages, from the local map under a read permit.
@@ -83,8 +82,8 @@ fun <Key, Value> ReadKeyValueRepo<Key, Value>.directlyCached(
 ) = DirectFullReadKeyValueCacheRepo(this, kvCache, locker)
 
 /**
- * Delegates writes to the source and collects its events to update a shared map. A write can
- * finish before its event has reached the cache.
+ * Delegates writes to the source and observes changes immediately. A readable source supplies
+ * the latest value for each changed key. A write can finish before the cache is refreshed.
  *
  * @param parentRepo Executes writes and publishes the changes.
  * @param kvCache Storage shared with readers that use the local snapshot.
@@ -104,18 +103,18 @@ open class DirectFullWriteKeyValueCacheRepo<Key, Value>(
     override val onValueRemoved: Flow<Key>
         get() = parentRepo.onValueRemoved
 
-    /** Stores each published key-value pair under the write lock. */
-    protected val onNewJob = parentRepo.onNewValue.onEach {
-        locker.withWriteLock {
-            kvCache.set(it.first, it.second)
-        }
-    }.launchIn(scope)
-    /** Evicts keys reported as removed by the source. */
-    protected val onRemoveJob = parentRepo.onValueRemoved.onEach {
-        locker.withWriteLock {
-            kvCache.unset(it)
-        }
-    }.launchIn(scope)
+    /** Observe the affected keys immediately and refresh them in a single worker. */
+    private val subscriptions = parentRepo.observeKeyChanges(
+        scope = scope,
+        cache = kvCache,
+        locker = locker,
+    )
+
+    /** Subscription to source assignments. */
+    protected val onNewJob = subscriptions[0]
+
+    /** Subscription to source removals, including removals by value. */
+    protected val onRemoveJob = subscriptions[1]
 
     /** Clear the local map under the write lock and keep collecting later changes. */
     @OverrideRequireManualInvalidation
@@ -125,7 +124,7 @@ open class DirectFullWriteKeyValueCacheRepo<Key, Value>(
         }
     }
 
-    /** Ask the source to remove matching entries. The removal collector evicts their keys asynchronously. */
+    /** Ask the source to remove matching entries and let the observer refresh affected keys. */
     override suspend fun unsetWithValues(toUnset: List<Value>) = parentRepo.unsetWithValues(toUnset)
 }
 
@@ -208,7 +207,7 @@ open class DirectFullKeyValueCacheRepo<Key, Value>(
         }
     }
 
-    /** The removal subscription evicts the keys after the source publishes its events. */
+    /** The removal subscription reloads affected keys after the source publishes its events. */
     override suspend fun unsetWithValues(toUnset: List<Value>) {
         writes.updateSource {
             kvRepo.unsetWithValues(toUnset = toUnset)

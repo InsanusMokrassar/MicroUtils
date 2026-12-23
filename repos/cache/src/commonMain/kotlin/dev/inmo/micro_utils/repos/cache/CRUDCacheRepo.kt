@@ -8,9 +8,10 @@ import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.cache.KVCache
 import dev.inmo.micro_utils.repos.cache.util.ActualizeAllClearMode
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
+import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.flow.Flow
 
 /**
  * Caches records by ID on demand. The source handles pagination and counts even when some records
@@ -95,26 +96,33 @@ open class WriteCRUDCacheRepo<ObjectType, IdType, InputValueType>(
     /** IDs reported as deleted by the source. */
     override val deletedObjectsIdsFlow: Flow<IdType> by parentRepo::deletedObjectsIdsFlow
 
-    /** Stores each creation event under the ID extracted from the new record. */
-    val createdObjectsFlowJob = parentRepo.newObjectsFlow.onEach {
-        locker.withWriteLock {
-            kvCache.set(idGetter(it), it)
-        }
-    }.launchIn(scope)
+    /** Refresh the current record by ID when possible. Keep using payloads for write-only sources. */
+    private val subscriptions = parentRepo.observeKeyChanges(
+        scope = scope,
+        idGetter = idGetter,
+        store = { id, record ->
+            locker.withWriteLock {
+                kvCache.set(
+                    k = id,
+                    v = record,
+                )
+            }
+        },
+        evict = { id ->
+            locker.withWriteLock {
+                kvCache.unset(toUnset = listOf(element = id))
+            }
+        },
+    )
 
-    /** Replaces the entry identified by each updated record. */
-    val updatedObjectsFlowJob = parentRepo.updatedObjectsFlow.onEach {
-        locker.withWriteLock {
-            kvCache.set(idGetter(it), it)
-        }
-    }.launchIn(scope)
+    /** Subscription to creations, including recreation of an earlier ID. */
+    val createdObjectsFlowJob = subscriptions[0]
 
-    /** Evicts cached IDs as the source reports deletions. */
-    val deletedObjectsFlowJob = parentRepo.deletedObjectsIdsFlow.onEach {
-        locker.withWriteLock {
-            kvCache.unset(it)
-        }
-    }.launchIn(scope)
+    /** Subscription to updates of existing records. */
+    val updatedObjectsFlowJob = subscriptions[1]
+
+    /** Subscription to deletions, including IDs subsequently reused. */
+    val deletedObjectsFlowJob = subscriptions[2]
 
     /** Evict all requested IDs after the source deletion completes. */
     override suspend fun deleteById(ids: List<IdType>) = parentRepo.deleteById(ids).also {

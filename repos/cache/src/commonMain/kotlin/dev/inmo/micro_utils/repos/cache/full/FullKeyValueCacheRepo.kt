@@ -9,15 +9,14 @@ import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.pagination.PaginationResult
 import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
-import dev.inmo.micro_utils.repos.cache.util.ActualizeAllClearMode
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
+import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.*
 
 /**
- * Uses the cache for individual keys immediately. Counts, pages and whole-map queries use the
- * source until a complete snapshot is recorded. A non-empty source page triggers a full load.
+ * Uses individual cached keys immediately. Counts use the source until a complete load.
+ * Pages and whole-map queries load a snapshot on demand and use the cache's key order.
  *
  * @param parentRepo Source of missing values and complete snapshots.
  * @param kvCache Storage for all source entries, without eviction.
@@ -25,11 +24,20 @@ import kotlinx.coroutines.flow.*
  */
 open class FullReadKeyValueCacheRepo<Key,Value>(
     protected val parentRepo: ReadKeyValueRepo<Key, Value>,
-    protected val kvCache: KeyValueRepo<Key, Value>,
+    kvCache: KeyValueRepo<Key, Value>,
     protected val locker: SmartRWLocker = SmartRWLocker()
 ) : ReadKeyValueRepo<Key, Value>, FullCacheRepo {
-    /** Guarded by [locker]. Single-key reads can populate the cache before a full snapshot arrives. */
-    private var snapshotLoaded = false
+    /** Coordinates collection reads with assignments and removals through [kvCache]. */
+    private val snapshot = FullCacheSnapshot(
+        storage = kvCache,
+        locker = locker,
+        load = {
+            parentRepo.getAll()
+        },
+    )
+
+    /** Shared storage that records mutations during a pending snapshot load. */
+    protected val kvCache: KeyValueRepo<Key, Value> = snapshot
 
     /**
      * Try [action] under a read permit. When it returns an absent result, release the permit,
@@ -59,15 +67,10 @@ open class FullReadKeyValueCacheRepo<Key,Value>(
         actionElse = actionElse,
         actualize = { locker.withWriteLock { actualize(it) } }
     )
-    /** Fetch the source map first, then replace the cache and mark the snapshot complete under one write lock. */
+
+    /** Reload the full map without overwriting writes completed while the source was being read. */
     protected open suspend fun actualizeAll() {
-        val snapshot = parentRepo.getAll()
-        locker.withWriteLock {
-            kvCache.actualizeAll {
-                snapshot
-            }
-            snapshotLoaded = true
-        }
+        snapshot.refresh()
     }
 
     /** Return a non-null cached value or query the source and store any non-null result. */
@@ -77,16 +80,20 @@ open class FullReadKeyValueCacheRepo<Key,Value>(
         { kvCache.set(k, it ?: return@doOrTakeAndActualizeWithWriteLock) }
     )
 
-    /** Page cached values once the snapshot is complete. A non-empty source page triggers a full refresh. */
-    override suspend fun values(pagination: Pagination, reversed: Boolean): PaginationResult<Value> = doOrTakeAndActualize(
-        { if (snapshotLoaded) values(pagination, reversed).optional else Optional.absent() },
-        { values(pagination, reversed) },
-        { if (it.results.isNotEmpty()) actualizeAll() }
-    )
+    /** Resolve values in the same key order as [keys], including on the first page. */
+    override suspend fun values(
+        pagination: Pagination,
+        reversed: Boolean,
+    ): PaginationResult<Value> = snapshot.read {
+        values(
+            pagination = pagination,
+            reversed = reversed,
+        )
+    }
 
     /** Count source keys until a complete snapshot is available, then count the cached keys. */
     override suspend fun count(): Long = locker.withReadAcquire {
-        if (snapshotLoaded) kvCache.count() else parentRepo.count()
+        if (snapshot.loaded) kvCache.count() else parentRepo.count()
     }
 
     /** Check the source on a cache miss and load its value when the key exists. */
@@ -96,29 +103,34 @@ open class FullReadKeyValueCacheRepo<Key,Value>(
         { if (it) parentRepo.get(key) ?.also { kvCache.set(key, it) } }
     )
 
-    /** Use the complete cached map or replace a partial cache with all source entries, even when empty. */
-    override suspend fun getAll(): Map<Key, Value> = doOrTakeAndActualizeWithWriteLock(
-        { if (snapshotLoaded) getAll().optional else Optional.absent() },
-        { getAll() },
-        { snapshot ->
-            kvCache.actualizeAll(clearMode = ActualizeAllClearMode.BeforeSet) { snapshot }
-            snapshotLoaded = true
-        }
-    )
+    /** Read all entries from a complete snapshot, loading one on demand. */
+    override suspend fun getAll(): Map<Key, Value> = snapshot.read {
+        getAll()
+    }
 
-    /** Page keys in the requested order from the complete cache or load a snapshot after a non-empty source page. */
-    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<Key> = doOrTakeAndActualize(
-        { if (snapshotLoaded) keys(pagination, reversed).optional else Optional.absent() },
-        { keys(pagination, reversed) },
-        { if (it.results.isNotEmpty()) actualizeAll() }
-    )
+    /** Page in cache order from the first request onward. */
+    override suspend fun keys(
+        pagination: Pagination,
+        reversed: Boolean,
+    ): PaginationResult<Key> = snapshot.read {
+        keys(
+            pagination = pagination,
+            reversed = reversed,
+        )
+    }
 
-    /** Page keys matching [v] in the complete cache. A non-empty source page populates all keys and values. */
-    override suspend fun keys(v: Value, pagination: Pagination, reversed: Boolean): PaginationResult<Key> = doOrTakeAndActualize(
-        { if (snapshotLoaded) keys(v, pagination, reversed).optional else Optional.absent() },
-        { keys(v, pagination, reversed) },
-        { if (it.results.isNotEmpty()) actualizeAll() }
-    )
+    /** Apply the value filter to the same complete snapshot as the unfiltered page. */
+    override suspend fun keys(
+        v: Value,
+        pagination: Pagination,
+        reversed: Boolean,
+    ): PaginationResult<Key> = snapshot.read {
+        keys(
+            v = v,
+            pagination = pagination,
+            reversed = reversed,
+        )
+    }
 
     /** Replace the snapshot from the source and enable local collection queries. */
     @OverrideRequireManualInvalidation
@@ -134,8 +146,8 @@ fun <Key, Value> ReadKeyValueRepo<Key, Value>.cached(
 ) = FullReadKeyValueCacheRepo(this, kvCache, locker)
 
 /**
- * Delegates writes to the source and updates the local map asynchronously from source events.
- * A completed write can precede the corresponding change in the cache.
+ * Delegates writes to the source and asynchronously reloads changed keys when reads are available.
+ * A write-only source supplies assignments and removals directly through its events.
  *
  * @param parentRepo Handles writes and publishes changed entries and removed keys.
  * @param kvCache Storage for the entries observed through the source flows.
@@ -148,18 +160,18 @@ open class FullWriteKeyValueCacheRepo<Key,Value>(
     scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
     protected val locker: SmartRWLocker = SmartRWLocker()
 ) : WriteKeyValueRepo<Key, Value> by parentRepo, FullCacheRepo {
-    /** Stores each inserted or replaced value under its reported key. */
-    protected val onNewJob = parentRepo.onNewValue.onEach {
-        locker.withWriteLock {
-            kvCache.set(it.first, it.second)
-        }
-    }.launchIn(scope)
-    /** Evicts each key reported by the source's removal flow. */
-    protected val onRemoveJob = parentRepo.onValueRemoved.onEach {
-        locker.withWriteLock {
-            kvCache.unset(it)
-        }
-    }.launchIn(scope)
+    /** Observe the affected keys immediately and refresh them in a single worker. */
+    private val subscriptions = parentRepo.observeKeyChanges(
+        scope = scope,
+        cache = kvCache,
+        locker = locker,
+    )
+
+    /** Subscription to source assignments. */
+    protected val onNewJob = subscriptions[0]
+
+    /** Subscription to source removals, including removals by value. */
+    protected val onRemoveJob = subscriptions[1]
 
     /** Discard all cached entries under the write lock and keep collecting source changes. */
     override suspend fun invalidate() {
@@ -178,8 +190,7 @@ fun <Key, Value> WriteKeyValueRepo<Key, Value>.caching(
 /**
  * Combines [FullReadKeyValueCacheRepo] with direct updates of the cache after source writes.
  * Writes made outside this wrapper can leave cached entries stale until [invalidate] reloads
- * them. Startup and manual refreshes populate entries without changing the reader's flag for
- * local collection queries. The first whole-map read or non-empty source page sets that flag.
+ * them. Pages use a complete snapshot even when the first request follows a single-key read.
  *
  * Writers on separate stripes may call the source concurrently. A source event subscriber
  * can read this wrapper during a write and may still see the previous cached value.
@@ -241,10 +252,10 @@ open class FullKeyValueCacheRepo<Key,Value>(
             locker.unlockWrite()
         }
     }
-    /** Fetch the source map, then clear and repopulate the cache under the write lock. */
+    /** Replace the full snapshot while allowing updates during the source read. */
     @OverrideRequireManualInvalidation
     override suspend fun invalidate() {
-        kvCache.actualizeAll(parentRepo, locker)
+        actualizeAll()
     }
 
     /** Exclude overlapping writes across the source clear and the removal of cached entries. */

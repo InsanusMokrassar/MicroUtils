@@ -4,19 +4,25 @@ import dev.inmo.micro_utils.pagination.FirstPagePagination
 import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.pagination.PaginationResult
 import dev.inmo.micro_utils.repos.KeyValueRepo
+import dev.inmo.micro_utils.repos.KeyValuesRepo
+import dev.inmo.micro_utils.repos.MapCRUDRepo
 import dev.inmo.micro_utils.repos.MapKeyValueRepo
 import dev.inmo.micro_utils.repos.MapKeyValuesRepo
 import dev.inmo.micro_utils.repos.ReadMapCRUDRepo
 import dev.inmo.micro_utils.repos.cache.fallback.ActionWrapper
 import dev.inmo.micro_utils.repos.cache.fallback.crud.AutoRecacheReadCRUDRepo
+import dev.inmo.micro_utils.repos.cache.fallback.crud.AutoRecacheWriteCRUDRepo
 import dev.inmo.micro_utils.repos.cache.fallback.keyvalue.AutoRecacheReadKeyValueRepo
 import dev.inmo.micro_utils.repos.cache.fallback.keyvalue.AutoRecacheWriteKeyValueRepo
 import dev.inmo.micro_utils.repos.cache.fallback.keyvalues.AutoRecacheKeyValuesRepo
 import dev.inmo.micro_utils.repos.cache.fallback.keyvalues.AutoRecacheReadKeyValuesRepo
 import dev.inmo.micro_utils.repos.cache.fallback.keyvalues.AutoRecacheWriteKeyValuesRepo
+import dev.inmo.micro_utils.repos.cache.full.FullKeyValuesCacheRepo
+import dev.inmo.micro_utils.repos.cache.full.direct.DirectFullKeyValuesCacheRepo
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -38,31 +44,82 @@ class AutoRecacheRegressionTests {
         }
     }
 
-    /** A stale fallback match cannot select a source key for deletion when reads fail. */
-    @Test
-    fun clearWithValueUsesSourceMatchesDuringReadOutage() = runTest {
+    /** An outdated fallback matches the wrong key while the outer cache still has the original lists. */
+    private suspend fun TestScope.checkClearDuringReadOutage(
+        wrap: (KeyValuesRepo<Int, Int>, KeyValueRepo<Int, List<Int>>) -> KeyValuesRepo<Int, Int>,
+    ) {
         val source = MapKeyValuesRepo<Int, Int>()
         val retained = mapOf(pair = 1 to listOf(element = 2))
         source.set(toSet = retained + (3 to (1..2).toList()))
+        val outerCache = MapKeyValueRepo(map = source.getAll().toMutableMap())
         val cache = MapKeyValueRepo<Int, List<Int>>()
+        var offline = false
         val repo = AutoRecacheKeyValuesRepo(
             kvsRepo = source,
             scope = backgroundScope,
             kvCache = cache,
             actionWrapper = offlineWhen {
-                true
+                offline
             },
         )
         repo.autoUpdateJob.cancel()
+        val wrapper = wrap(repo, outerCache)
+        assertEquals(
+            expected = source.getAll(),
+            actual = wrapper.getAll(),
+        )
+        cache.clear()
         cache.set(toSet = mapOf(pair = 1 to listOf(element = 1)))
+        offline = true
 
-        repo.clearWithValue(v = 1)
+        wrapper.clearWithValue(v = 1)
+        runCurrent()
 
         assertEquals(
             expected = retained,
             actual = source.getAll(),
         )
         assertFalse(actual = cache.contains(key = 1))
+        if (wrapper !== repo) {
+            assertEquals(
+                expected = retained,
+                actual = wrapper.getAll(),
+            )
+        }
+    }
+
+    /** A stale fallback match cannot select a source key for deletion when reads fail. */
+    @Test
+    fun clearWithValueUsesSourceMatchesDuringReadOutage() = runTest {
+        checkClearDuringReadOutage { repo, _ ->
+            repo
+        }
+    }
+
+    /** Full must delegate the deletion and keep unrelated cached lists during an outage. */
+    @Test
+    fun fullClearsSourceMatchesDuringReadOutage() = runTest {
+        checkClearDuringReadOutage { repo, cache ->
+            FullKeyValuesCacheRepo(
+                kvsRepo = repo,
+                kvCache = cache,
+                scope = backgroundScope,
+                skipStartInvalidate = true,
+            )
+        }
+    }
+
+    /** DirectFull must preserve unrelated lists even if the fallback has no copy of them. */
+    @Test
+    fun directFullClearsSourceMatchesDuringReadOutage() = runTest {
+        checkClearDuringReadOutage { repo, cache ->
+            DirectFullKeyValuesCacheRepo(
+                kvsRepo = repo,
+                kvCache = cache,
+                scope = backgroundScope,
+                skipStartInvalidate = true,
+            )
+        }
     }
 
     /** Filter six cached keys before paging. Bound the reads in case a page is requested indefinitely. */
@@ -341,6 +398,52 @@ class AutoRecacheRegressionTests {
                 1,
             ),
             actual = cleared,
+        )
+    }
+
+    /** Every creation and deletion of the same record must reach public CRUD subscribers. */
+    @Test
+    fun R35RecreatedObjectEmitsBothCycles() = runTest {
+        val repo = AutoRecacheWriteCRUDRepo(
+            originalRepo = MapCRUDRepo<Int, Int, Int>(
+                updateCallback = { value, _, _ ->
+                    value
+                },
+                createCallback = {
+                    it to it
+                },
+            ),
+            scope = backgroundScope,
+            idGetter = {
+                it
+            },
+        )
+        val creations = mutableListOf<Int>()
+        val deletions = mutableListOf<Int>()
+        repo.newObjectsFlow.onEach {
+            creations.add(element = it)
+        }.launchIn(scope = backgroundScope)
+        repo.deletedObjectsIdsFlow.onEach {
+            deletions.add(element = it)
+        }.launchIn(scope = backgroundScope)
+        runCurrent()
+
+        repeat(times = 2) {
+            repo.create(values = listOf(element = 7))
+            repo.deleteById(ids = listOf(element = 7))
+        }
+        runCurrent()
+
+        val expected = List(size = 2) {
+            7
+        }
+        assertEquals(
+            expected = expected,
+            actual = creations,
+        )
+        assertEquals(
+            expected = expected,
+            actual = deletions,
         )
     }
 

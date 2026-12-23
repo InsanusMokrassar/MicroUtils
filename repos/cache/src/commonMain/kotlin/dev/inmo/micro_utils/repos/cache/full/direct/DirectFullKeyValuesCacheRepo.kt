@@ -17,7 +17,6 @@ import dev.inmo.micro_utils.repos.cache.util.refreshCacheKey
 import dev.inmo.micro_utils.repos.transforms.kvs.asKeyValuesRepo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.*
 
 /**
  * Serves every read under a read permit from the lists currently in [kvCache]. A cache miss
@@ -121,9 +120,8 @@ fun <Key, Value> ReadKeyValuesRepo<Key, Value>.directlyCached(
 /**
  * Forwards writes to the source and maintains one ordered list per key in [kvCache].
  *
- * With a [KeyValuesRepo] source, each observed change triggers an asynchronous reload of
- * the affected list. A write can finish before the cache updates. Events emitted before
- * the subscriptions start can be missed, leaving a key absent or stale until a later refresh.
+ * With a [KeyValuesRepo] source, subscriptions start immediately and refresh changed
+ * lists by key. A write can finish before the asynchronous refresh reaches the cache.
  *
  * With a write-only source, the wrapper skips subscriptions and applies each operation to
  * the source and then to the cache under one write lock. Changes made directly to the
@@ -162,25 +160,19 @@ open class DirectFullWriteKeyValuesCacheRepo<Key,Value>(
         null
     }
 
-    /** Reloads the current list on each addition. Null for a write-only source. */
-    protected val onNewJob = refresh ?.let { refresh ->
-        parentRepo.onNewValue.onEach {
-            refresh(it.first)
-        }.launchIn(scope)
-    }
-    /** Reloads the remaining list on each removal. Null for a write-only source. */
-    protected val onRemoveJob = refresh ?.let { refresh ->
-        parentRepo.onValueRemoved.onEach {
-            refresh(it.first)
-        }.launchIn(scope)
+    /** Only a readable source can supply a fresh list for a pending notification. */
+    private val subscriptions = refresh ?.let {
+        writer.observeKeyChanges(
+            scope = scope,
+            refresh = it,
+        )
     }
 
-    /** Rereads a cleared key in case it has already been repopulated. Null for a write-only source. */
-    private val onDataClearedJob = refresh ?.let { refresh ->
-        parentRepo.onDataCleared.onEach {
-            refresh(it)
-        }.launchIn(scope = scope)
-    }
+    /** Subscribe to additions when the source supports reads. */
+    protected val onNewJob = subscriptions ?.get(index = 0)
+
+    /** Subscribe to removals when the source supports reads. */
+    protected val onRemoveJob = subscriptions ?.get(index = 1)
 
     /** Store the current ordered list directly in [kvCache], evicting [key] when [values] is empty. */
     private suspend fun storeValues(
@@ -320,18 +312,13 @@ open class DirectFullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /**
-     * Read the same page of matching source keys after each batch of clears. Removing entire
-     * lists shifts later matches into that page, including keys with other values alongside [v].
-     */
+    /** Let the source select its own matches, then evict only matching lists from the local cache. */
     override suspend fun clearWithValue(v: Value) {
-        doAllWithCurrentPaging {
-            kvsRepo.keys(v, it).also { page ->
-                page.results.forEach {
-                    clear(k = it)
-                }
-            }
-        }
+        writes.clearWithValue(
+            source = kvsRepo,
+            cache = kvCache,
+            value = v,
+        )
     }
 
     /** Exclude other writers while removing [v] and reloading the remaining lists. */

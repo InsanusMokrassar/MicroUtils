@@ -5,6 +5,7 @@
 * `Breaking changes`:
   * `KeyValuesRepo`:
     * Use `removeWithValue(v)` to remove all occurrences of `v` while keeping other values. `clearWithValue(v)` now deletes every key containing `v` and all its values.
+    * Implement or delegate `clearWithValue(v)` in any `KeyValuesRepo` class that relied on the removed default implementation, then recompile it. On the JVM, calling this method on an old build of that class can throw `AbstractMethodError`.
     * Treat values as ordered lists. `add` preserves duplicates, `set` replaces the entire list and `count` includes every occurrence.
     * Check custom `UNIQUE(key, value)` constraints before upgrading. A duplicate insert can fail after `ExposedKeyValuesRepo.set` has already cleared the affected keys.
     * Process every list for a repeated key in batch `add` and `remove` calls. Previously only the last list took effect.
@@ -56,12 +57,17 @@
     * Prevent deadlocks when reading pages through empty `KV` and `KVs` caches.
     * Clear both stored entries and queued keys in `SimpleKVCache.clear`.
     * Distinguish partially populated caches from complete snapshots in `Full` repositories.
+    * Use the same cache order for every page in `Full` repositories, including the first request.
     * Preserve list order and duplicates across replacements, reverse reads and removals in cached repositories.
+    * Delegate `clearWithValue` to the source in `Full` and `DirectFull` so stale fallback reads cannot select keys for deletion.
     * Fix bulk deletion and preserve empty page metadata in `Full` and `DirectFull` repositories.
     * Evict stale entries after successful lookups of missing records in `AutoRecache` and retain complete fallback lists after partial reads.
     * Fix filtered fallback pagination and deliver repeated removal and clear events after key recreation.
+    * Forward every creation and deletion in `AutoRecache` CRUD repositories, including repeated records and IDs.
+    * Subscribe to changes immediately and reload affected keys so delayed events cannot undo newer writes in readable caches.
     * Refresh affected keys in `FullKeyValuesCacheRepo`, `DirectFullKeyValuesCacheRepo` and `AutoRecacheKeyValuesRepo` when the source reports additions, removals or clears.
     * Serialize full reloads and per-key updates so a slow snapshot cannot overwrite newer changes.
+    * Retry `Full` snapshot loads when cache entries change during a source read.
     * Deprecate the separate read-only and write-only variants of these caches and their `cached`, `caching` and `directlyCached` overloads.
     * Track writes through write-only wrappers. Direct writes to a write-only source can still leave stale entries.
   * `Ktor`:

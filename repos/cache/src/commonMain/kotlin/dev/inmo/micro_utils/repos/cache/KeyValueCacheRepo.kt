@@ -8,9 +8,9 @@ import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.cache.KVCache
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
+import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.*
 
 /**
  * Caches individual values on demand. Key pages and counts come from the source so cache eviction
@@ -76,8 +76,8 @@ fun <Key, Value> ReadKeyValueRepo<Key, Value>.cached(
 ) = ReadKeyValueCacheRepo(this, kvCache, locker)
 
 /**
- * Adds source writes to [ReadKeyValueCacheRepo]. Collectors mirror changes asynchronously,
- * so a read immediately after a write may still see a cached value from before the write.
+ * Adds source writes to [ReadKeyValueCacheRepo]. Subscribe immediately and reload changed keys
+ * asynchronously. A read immediately after a write may still see the previous cached value.
  *
  * @param kvRepo Handles writes and publishes the changes observed by the cache.
  * @param kvCache Storage shared by lookups and change collectors.
@@ -90,18 +90,18 @@ open class KeyValueCacheRepo<Key,Value>(
     scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
     locker: SmartRWLocker = SmartRWLocker(),
 ) : ReadKeyValueCacheRepo<Key,Value>(kvRepo, kvCache, locker), KeyValueRepo<Key,Value>, WriteKeyValueRepo<Key, Value> by kvRepo, CommonCacheRepo {
-    /** Stores each key and value published by the source under the write lock. */
-    protected val onNewJob = kvRepo.onNewValue.onEach {
-        locker.withWriteLock {
-            kvCache.set(it.first, it.second)
-        }
-    }.launchIn(scope)
-    /** Evicts keys reported by the source's removal flow. */
-    protected val onRemoveJob = kvRepo.onValueRemoved.onEach {
-        locker.withWriteLock {
-            kvCache.unset(it)
-        }
-    }.launchIn(scope)
+    /** Observe the affected keys immediately and refresh them in a single worker. */
+    private val subscriptions = kvRepo.observeKeyChanges(
+        scope = scope,
+        cache = kvCache,
+        locker = locker,
+    )
+
+    /** Subscription to source assignments. */
+    protected val onNewJob = subscriptions[0]
+
+    /** Subscription to source removals, including removals by value. */
+    protected val onRemoveJob = subscriptions[1]
 
     /** Clear the source first, then clear the cache directly before returning. */
     override suspend fun clear() {

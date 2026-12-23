@@ -31,9 +31,9 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
     private val writes = SmartKeyRWLocker<Int>()
 
     /** Publishes newly stored elements to current collectors without replay. */
-    private val _onNewValue = MutableSharedFlow<Pair<Key, Value>>()
+    private val _onNewValue = MutableSharedFlow<Pair<Key, Value>>(extraBufferCapacity = Int.MAX_VALUE)
     /** Publishes individual removals from this adapter without replay. */
-    private val _onValueRemoved = MutableSharedFlow<Pair<Key, Value>>()
+    private val _onValueRemoved = MutableSharedFlow<Pair<Key, Value>>(extraBufferCapacity = Int.MAX_VALUE)
     /** Reports the appended elements detected by this adapter after conversion and storage. */
     override val onNewValue: Flow<Pair<Key, Value>> = _onNewValue.asSharedFlow()
     /** Reports matching occurrences found by [remove], including removals requested by [removeWithValue]. */

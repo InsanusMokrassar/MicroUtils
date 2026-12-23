@@ -1,16 +1,17 @@
 package dev.inmo.micro_utils.repos.cache.fallback.keyvalue
 
-import dev.inmo.micro_utils.coroutines.subscribeSafelyWithoutExceptions
 import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.FallbackCacheRepo
 import dev.inmo.micro_utils.repos.cache.fallback.FallbackStorage
+import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 
 /**
  * Applies each mutation to the source before repeating it on the fallback map. Background
- * subscriptions also mirror source changes, including writes made outside this wrapper.
+ * subscriptions reload changed keys from readable sources outside the fallback lock.
+ * For a write-only source, they apply the assignments and removals from its flows.
  *
  * @param originalRepo Accepts writes and publishes changed entries and removed keys.
  * @param scope Owns both source subscriptions.
@@ -43,16 +44,11 @@ open class AutoRecacheWriteKeyValueRepo<Id, RegisteredObject> internal construct
     override val onNewValue: Flow<Pair<Id, RegisteredObject>>
         get() = originalRepo.onNewValue
 
-    /** Evicts fallback entries as source removals arrive. */
-    private val onRemovingUpdatesListeningJob = originalRepo.onValueRemoved.subscribeSafelyWithoutExceptions(scope) {
-        fallback.evict(key = it)
-    }
-
-    /** Stores each source assignment in the fallback map. */
-    private val onNewAndUpdatedObjectsListeningJob = originalRepo.onNewValue.subscribeSafelyWithoutExceptions(scope) {
-        fallback.put(
-            key = it.first,
-            value = it.second,
+    init {
+        originalRepo.observeKeyChanges(
+            scope = scope,
+            store = fallback::put,
+            evict = fallback::evict,
         )
     }
 
