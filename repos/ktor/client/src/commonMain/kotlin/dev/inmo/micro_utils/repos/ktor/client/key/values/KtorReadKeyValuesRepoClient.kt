@@ -121,7 +121,6 @@ inline fun <reified Key, reified Value> KtorReadKeyValuesRepoClient(
     valueSerializer
 )
 
-/** Escapes each serialized key and value as a single query parameter, including literal plus signs and separators. */
 inline fun <reified Key, reified Value> KtorReadKeyValuesRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
@@ -134,16 +133,10 @@ inline fun <reified Key, reified Value> KtorReadKeyValuesRepoClient(
     httpClient,
     contentType,
     {
-        serialFormat.encodeToString(
-            serializer = idsSerializer,
-            value = it
-        ).encodeURLParameter()
+        serialFormat.encodeToString(idsSerializer, it).encodeURLParameter()
     }
 ) {
-    serialFormat.encodeToString(
-        serializer = valueSerializer,
-        value = it
-    ).encodeURLParameter()
+    serialFormat.encodeToString(valueSerializer, it).encodeURLParameter()
 }
 
 inline fun <reified Key, reified Value> KtorReadKeyValuesRepoClient(

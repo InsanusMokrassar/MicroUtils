@@ -20,17 +20,13 @@ import dev.inmo.micro_utils.repos.ReadKeyValuesRepo
 open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value>>(
     private val original: ReadKeyValueRepo<Key, ValuesIterable>
 ) : ReadKeyValuesRepo<Key, Value> {
-    /** Slice the stored iterable after choosing the traversal direction. */
     override suspend fun get(
         k: Key,
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<Value> {
-        val iterable = original.get(k = k) ?: return emptyPaginationResult(basePagination = pagination)
-        return iterable.toList().paginate(
-            with = pagination,
-            reversed = reversed
-        )
+        val iterable = original.get(k) ?: return emptyPaginationResult(pagination)
+        return iterable.toList().paginate(pagination, reversed)
     }
 
     override suspend fun keys(
@@ -38,7 +34,6 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
         reversed: Boolean
     ): PaginationResult<Key> = original.keys(pagination, reversed)
 
-    /** Count every stored pair, including repeated values. Empty collections contribute zero. */
     override suspend fun count(): Long = original.getAll().values.sumOf {
         it.count().toLong()
     }
@@ -49,7 +44,6 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
 
     override suspend fun contains(k: Key): Boolean = original.contains(k)
 
-    /** Scan pages of keys independently of the number of key-value pairs. */
     override suspend fun keys(
         v: Value,
         pagination: Pagination,
@@ -67,9 +61,6 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
             }
         }
 
-        return keys.toList().paginate(
-            with = pagination,
-            reversed = reversed
-        )
+        return keys.toList().paginate(pagination, reversed)
     }
 }

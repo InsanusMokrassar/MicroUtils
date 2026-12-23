@@ -28,7 +28,6 @@ class KtorReadKeyValueRepoClient<Key, Value>(
     private val idSerializer: suspend (Key) -> String,
     private val valueSerializer: suspend (Value) -> String
 ) : ReadKeyValueRepo<Key, Value> {
-    /** Returns null for HTTP 204 and rejects HTTP errors before deserializing the stored value. */
     override suspend fun get(k: Key): Value? = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -40,9 +39,7 @@ class KtorReadKeyValueRepoClient<Key, Value>(
     ) {
         expectSuccess = true
         contentType(contentType)
-    }.takeIf {
-        it.status != HttpStatusCode.NoContent
-    }?.body<Value>(objectType)
+    }.takeIf { it.status != HttpStatusCode.NoContent } ?.body<Value>(objectType)
 
     override suspend fun contains(key: Key): Boolean = httpClient.get(
         buildStandardUrl(
@@ -123,7 +120,6 @@ inline fun <reified Key, reified Value> KtorReadKeyValueRepoClient(
     valueSerializer
 )
 
-/** Escapes each serialized key and value as a single query parameter, including literal plus signs and separators. */
 inline fun <reified Key, reified Value> KtorReadKeyValueRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
@@ -136,16 +132,10 @@ inline fun <reified Key, reified Value> KtorReadKeyValueRepoClient(
     httpClient,
     contentType,
     {
-        serialFormat.encodeToString(
-            serializer = idsSerializer,
-            value = it
-        ).encodeURLParameter()
+        serialFormat.encodeToString(idsSerializer, it).encodeURLParameter()
     }
 ) {
-    serialFormat.encodeToString(
-        serializer = valueSerializer,
-        value = it
-    ).encodeURLParameter()
+    serialFormat.encodeToString(valueSerializer, it).encodeURLParameter()
 }
 
 inline fun <reified Key, reified Value> KtorReadKeyValueRepoClient(

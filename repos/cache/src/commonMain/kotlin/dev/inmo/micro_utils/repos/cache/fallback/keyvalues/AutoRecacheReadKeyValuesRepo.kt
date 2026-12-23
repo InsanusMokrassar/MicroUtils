@@ -24,7 +24,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Duration.Companion.seconds
 
-/** Periodically refresh a fallback list without access to source notifications. */
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use AutoRecacheKeyValuesRepo with a KeyValuesRepo.")
 open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
     protected val originalRepo: ReadKeyValuesRepo<Id, RegisteredObject>,
@@ -52,11 +51,10 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
         recacheDelay: Long = 60.seconds.inWholeMilliseconds
     ) : this(originalRepo, scope, kvCache, recacheDelay, ActionWrapper.Timeouted(originalCallTimeoutMillis))
 
-    /** Serialize the entire snapshot read and replacement with notification processing. */
     protected open suspend fun actualizeAll(): Result<Unit> {
         return runCatchingLogging {
             refreshMutex.withLock {
-                kvCache.actualizeAll(parentRepo = originalRepo)
+                kvCache.actualizeAll(originalRepo)
             }
         }
     }
@@ -73,26 +71,18 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
         kvCache.getAll().values.sumOf { it.size.toLong() }
     }
 
-    /** On failure, scan cached pages in order and apply the requested page and direction to matching keys. */
     override suspend fun keys(
         v: RegisteredObject,
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<Id> = actionWrapper.wrap {
-        originalRepo.keys(
-            v = v,
-            pagination = pagination,
-            reversed = reversed,
-        )
+        originalRepo.keys(v, pagination, reversed)
     }.getOrElse {
         getAllWithNextPaging {
-            kvCache.keys(pagination = it)
+            kvCache.keys(it)
         }.filter {
-            kvCache.get(k = it)?.contains(element = v) == true
-        }.paginate(
-            with = pagination,
-            reversed = reversed,
-        )
+            kvCache.get(it) ?.contains(v) == true
+        }.paginate(pagination, reversed)
     }
 
     override suspend fun keys(
@@ -102,18 +92,13 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
         originalRepo.keys(pagination, reversed)
     }.getOrElse { kvCache.keys(pagination, reversed) }
 
-    /** Cache complete lists in forward order. A partial page cannot establish the number or order of other values. */
     override suspend fun get(
         k: Id,
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<RegisteredObject> = actionWrapper.wrap {
-        originalRepo.get(
-            k = k,
-            pagination = pagination,
-            reversed = reversed,
-        )
-    }.getOrNull()?.also { page ->
+        originalRepo.get(k, pagination, reversed)
+    }.getOrNull() ?.also { page ->
         when {
             page.objectsNumber == 0L -> kvCache.unset(toUnset = listOf(element = k))
             page.results.size.toLong() == page.objectsNumber -> kvCache.set(
@@ -121,10 +106,7 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
                 v = if (reversed) page.results.reversed() else page.results.toList(),
             )
         }
-    } ?: kvCache.get(k = k)?.paginate(
-        with = pagination,
-        reversed = reversed,
-    ) ?: emptyPaginationResult(basePagination = pagination)
+    } ?: kvCache.get(k) ?.paginate(pagination, reversed) ?: emptyPaginationResult(pagination)
 
     override suspend fun count(k: Id): Long = actionWrapper.wrap {
         originalRepo.count(k)
@@ -132,18 +114,11 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
         kvCache.get(k) ?.size ?.toLong() ?: 0L
     }
 
-    /** Reconcile membership after a successful lookup, evicting keys with no remaining cached values. */
-    override suspend fun contains(
-        k: Id,
-        v: RegisteredObject,
-    ): Boolean {
+    override suspend fun contains(k: Id, v: RegisteredObject): Boolean {
         return (actionWrapper.wrap {
-            originalRepo.contains(
-                k = k,
-                v = v,
-            )
-        }.getOrNull()?.also { present ->
-            val values = kvCache.get(k = k) ?: return@also
+            originalRepo.contains(k, v)
+        }.getOrNull() ?.also { present ->
+            val values = kvCache.get(k) ?: return@also
             if (present != (v in values)) {
                 val updated = if (present) {
                     actionWrapper.wrap {
@@ -161,7 +136,7 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject>(
                     )
                 }
             }
-        }) ?: (kvCache.get(k = k)?.contains(element = v) == true)
+        }) ?: (kvCache.get(k) ?.contains(v) == true)
     }
 
     @OverrideRequireManualInvalidation

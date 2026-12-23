@@ -52,8 +52,6 @@ class KtorKeyValuesRepoClient<Key, Value> (
                 onDataCleared
             )
         )
-
-        /** Uses [subpart] for HTTP requests and every default WebSocket subscription. */
         inline operator fun <reified Key : Any, reified Value : Any> invoke(
             baseUrl: String,
             subpart: String,
@@ -61,22 +59,13 @@ class KtorKeyValuesRepoClient<Key, Value> (
             contentType: ContentType,
             noinline keySerializer: suspend (Key) -> String,
             onNewValue: Flow<Pair<Key, Value>> = httpClient.createStandardWebsocketFlow(
-                url = buildStandardUrl(
-                    basePart = baseUrl,
-                    subpart = "$subpart/$onNewValueRoute"
-                ),
+                buildStandardUrl(baseUrl, "$subpart/$onNewValueRoute"),
             ),
             onValueRemoved: Flow<Pair<Key, Value>> = httpClient.createStandardWebsocketFlow(
-                url = buildStandardUrl(
-                    basePart = baseUrl,
-                    subpart = "$subpart/$onValueRemovedRoute"
-                ),
+                buildStandardUrl(baseUrl, "$subpart/$onValueRemovedRoute"),
             ),
             onDataCleared: Flow<Key> = httpClient.createStandardWebsocketFlow(
-                url = buildStandardUrl(
-                    basePart = baseUrl,
-                    subpart = "$subpart/$onDataClearedRoute"
-                ),
+                buildStandardUrl(baseUrl, "$subpart/$onDataClearedRoute"),
             ),
             noinline valueSerializer: suspend (Value) -> String
         ) = KtorKeyValuesRepoClient(
@@ -92,7 +81,6 @@ class KtorKeyValuesRepoClient<Key, Value> (
     }
 }
 
-/** Escapes each serialized key and value as a single query parameter, including literal plus signs and separators. */
 inline fun <reified Key : Any, reified Value : Any> KtorKeyValuesRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
@@ -114,19 +102,13 @@ inline fun <reified Key : Any, reified Value : Any> KtorKeyValuesRepoClient(
     httpClient,
     contentType,
     {
-        serialFormat.encodeToString(
-            serializer = keySerializer,
-            value = it
-        ).encodeURLParameter()
+        serialFormat.encodeToString(keySerializer, it).encodeURLParameter()
     },
     onNewValue,
     onValueRemoved,
     onDataCleared
 ) {
-    serialFormat.encodeToString(
-        serializer = valueSerializer,
-        value = it
-    ).encodeURLParameter()
+    serialFormat.encodeToString(valueSerializer, it).encodeURLParameter()
 }
 
 inline fun <reified Key : Any, reified Value : Any> KtorKeyValuesRepoClient(

@@ -36,7 +36,6 @@ open class ExposedKeyValuesRepo<Key, Value>(
     override val onDataCleared: Flow<Key>
         get() = _onDataCleared
 
-    /** Insert every supplied occurrence, including repeated values for the same key. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         transaction (database) {
             toAdd.keys.flatMap { k ->
@@ -55,21 +54,18 @@ open class ExposedKeyValuesRepo<Key, Value>(
         }.forEach { _onNewValue.emit(it) }
     }
 
-    /** Delete every matching row and publish one removal per affected row after commit. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
-        transaction(db = database) {
+        transaction(database) {
             toRemove.flatMap { (k, values) ->
                 values.flatMap { v ->
-                    val deleted = deleteWhere {
-                        keyColumn.eq(k).and(valueColumn.eq(v))
-                    }
+                    val deleted = deleteWhere { keyColumn.eq(k).and(valueColumn.eq(v)) }
                     List(size = deleted) {
                         k to v
                     }
                 }
             }
         }.forEach {
-            _onValueRemoved.emit(value = it)
+            _onValueRemoved.emit(it)
         }
     }
 

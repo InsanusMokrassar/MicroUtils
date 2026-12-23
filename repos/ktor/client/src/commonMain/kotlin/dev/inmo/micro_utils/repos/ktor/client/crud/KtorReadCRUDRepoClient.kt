@@ -37,7 +37,6 @@ class KtorReadCRUDRepoClient<ObjectType, IdType> (
         contentType(contentType)
     }.body(paginationIdType)
 
-    /** Returns null for HTTP 204 and rejects HTTP errors before deserializing the object. */
     override suspend fun getById(id: IdType): ObjectType? = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -49,9 +48,7 @@ class KtorReadCRUDRepoClient<ObjectType, IdType> (
     ) {
         expectSuccess = true
         contentType(contentType)
-    }.takeIf {
-        it.status != HttpStatusCode.NoContent
-    }?.body<ObjectType>(objectType)
+    }.takeIf { it.status != HttpStatusCode.NoContent } ?.body<ObjectType>(objectType)
 
     override suspend fun contains(id: IdType): Boolean = httpClient.get(
         buildStandardUrl(
@@ -84,7 +81,6 @@ class KtorReadCRUDRepoClient<ObjectType, IdType> (
     }.body()
 }
 
-/** Retains both response types for decoding object pages, ID pages and maps keyed by [IdType]. */
 inline fun <reified ObjectType, reified IdType> KtorReadCRUDRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
@@ -101,7 +97,6 @@ inline fun <reified ObjectType, reified IdType> KtorReadCRUDRepoClient(
     idSerializer
 )
 
-/** Escapes serialized IDs as query parameters and preserves [IdType] for response deserialization. */
 inline fun <reified ObjectType, reified IdType> KtorReadCRUDRepoClient(
     baseUrl: String,
     httpClient: HttpClient,
@@ -109,13 +104,9 @@ inline fun <reified ObjectType, reified IdType> KtorReadCRUDRepoClient(
     serialFormat: StringFormat,
     contentType: ContentType,
 ) = KtorReadCRUDRepoClient<ObjectType, IdType>(baseUrl, httpClient, contentType) {
-    serialFormat.encodeToString(
-        serializer = idsSerializer,
-        value = it
-    ).encodeURLParameter()
+    serialFormat.encodeToString(idsSerializer, it).encodeURLParameter()
 }
 
-/** Encodes binary IDs as hexadecimal strings and preserves [IdType] for response deserialization. */
 inline fun <reified ObjectType, reified IdType> KtorReadCRUDRepoClient(
     baseUrl: String,
     httpClient: HttpClient,

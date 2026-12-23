@@ -82,7 +82,6 @@ abstract class AbstractMutableAndroidCRUDRepo<ObjectType, IdType, InputValueType
         }
     }
 
-    /** Applies all updates in order, then returns and emits the final object once per ID. */
     override suspend fun update(values: List<UpdatedValuePair<IdType, InputValueType>>): List<ObjectType> {
         val contentValues = values.map { (id, value) -> id to value.asContentValues(id) }
         helper.writableTransaction {
@@ -98,7 +97,7 @@ abstract class AbstractMutableAndroidCRUDRepo<ObjectType, IdType, InputValueType
         return values.distinctBy {
             it.first
         }.mapNotNullA {
-            getById(id = it.first)
+            getById(it.first)
         }.also {
             it.forEach {
                 updateObjectsChannel.emit(it)

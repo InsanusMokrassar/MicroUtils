@@ -51,7 +51,6 @@ class KeyValueStore<T : Any> internal constructor (
         }
     }
 
-    /** Updates the cached entry for [key] or invalidates the cache on a clear notification. */
     override fun onSharedPreferenceChanged(sp: SharedPreferences?, key: String?) {
         sp ?: return
         if (key == null) {
@@ -73,37 +72,17 @@ class KeyValueStore<T : Any> internal constructor (
         return (cachedData ?. get(k) ?: sharedPreferences.all[k]) as? T
     }
 
-    /** Page values in the same preference-key order in both directions. */
-    override suspend fun values(
-        pagination: Pagination,
-        reversed: Boolean
-    ): PaginationResult<T> {
-        return getAll().toSortedMap().values.toList().paginate(
-            with = pagination,
-            reversed = reversed
-        )
+    override suspend fun values(pagination: Pagination, reversed: Boolean): PaginationResult<T> {
+        return getAll().toSortedMap().values.toList().paginate(pagination, reversed)
     }
 
-    /** Reverse sorted keys before applying the requested page offset. */
-    override suspend fun keys(
-        pagination: Pagination,
-        reversed: Boolean
-    ): PaginationResult<String> = sharedPreferences.all.keys.sorted().paginate(
-        with = pagination,
-        reversed = reversed
-    )
+    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<String> {
+        return sharedPreferences.all.keys.sorted().paginate(pagination, reversed)
+    }
 
-    /** Applies ordering and pagination to the keys containing [v], preserving the requested page. */
-    override suspend fun keys(
-        v: T,
-        pagination: Pagination,
-        reversed: Boolean
-    ): PaginationResult<String> {
-        return sharedPreferences.all.mapNotNull { (k, value) ->
-            if (value == v) k else null
-        }.sorted().paginate(
-            with = pagination,
-            reversed = reversed
+    override suspend fun keys(v: T, pagination: Pagination, reversed: Boolean): PaginationResult<String> {
+        return sharedPreferences.all.mapNotNull { (k, value) -> if (value == v) k else null }.sorted().paginate(
+            pagination, reversed
         )
     }
 
@@ -164,7 +143,6 @@ class KeyValueStore<T : Any> internal constructor (
         }
     }
 
-    /** Invalidates cached values after a successful clear, even on Android versions without clear notifications. */
     override suspend fun clear() {
         val keys = mutableSetOf<String>()
         doWithPagination(maxPagePagination()) {

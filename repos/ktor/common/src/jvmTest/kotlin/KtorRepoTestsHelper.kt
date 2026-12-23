@@ -13,15 +13,11 @@ import io.ktor.server.websocket.*
 import kotlinx.serialization.json.Json
 
 object KtorRepoTestsHelper {
-    /** Starts a loopback server with JSON and WebSockets. Pass zero for an OS-assigned [port]. */
-    fun beforeTest(
-        port: Int = 23456,
-        routingConfigurator: Routing.() -> Unit
-    ): EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration> {
+    fun beforeTest(port: Int = 23456, routingConfigurator: Routing.() -> Unit): EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration> {
         return embeddedServer(
-            factory = CIO,
-            port = port,
-            host = "127.0.0.1"
+            CIO,
+            port,
+            "127.0.0.1"
         ) {
             install(ContentNegotiation) {
                 json()

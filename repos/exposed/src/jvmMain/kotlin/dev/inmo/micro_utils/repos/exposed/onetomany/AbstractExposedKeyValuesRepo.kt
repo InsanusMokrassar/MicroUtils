@@ -32,7 +32,6 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
 
     protected abstract fun insert(k: Key, v: Value, it: UpdateBuilder<Int>)
 
-    /** Insert every supplied occurrence, including repeated values for the same key. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         transaction(database) {
             toAdd.keys.flatMap { k ->
@@ -50,7 +49,6 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
         }.forEach { _onNewValue.emit(it) }
     }
 
-    /** Insert all values in each replacement list, retaining repetitions. Keys mapped to empty lists are only deleted. */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         if (toSet.isEmpty()) return
         val prepreparedData = toSet.flatMap { (k, vs) ->
@@ -91,21 +89,18 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
         }
     }
 
-    /** Delete every matching row and publish one removal per affected row after commit. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
-        transaction(db = database) {
+        transaction(database) {
             toRemove.flatMap { (k, values) ->
                 values.flatMap { v ->
-                    val deleted = deleteWhere {
-                        selectById(k).and(selectByValue(v))
-                    }
+                    val deleted = deleteWhere { selectById(k).and(selectByValue(v)) }
                     List(size = deleted) {
                         k to v
                     }
                 }
             }
         }.forEach {
-            _onValueRemoved.emit(value = it)
+            _onValueRemoved.emit(it)
         }
     }
 

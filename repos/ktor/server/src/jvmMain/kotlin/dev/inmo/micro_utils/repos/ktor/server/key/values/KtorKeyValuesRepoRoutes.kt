@@ -14,7 +14,6 @@ inline fun <reified Key : Any, reified Value : Any> Route.configureKeyValuesRepo
     configureWriteKeyValuesRepoRoutes(originalRepo)
 }
 
-/** Deserializes keys and values directly from Ktor's decoded query parameters, preserving literal percent escapes. */
 inline fun <reified Key : Any, reified Value : Any> Route.configureKeyValuesRepoRoutes(
     originalRepo: KeyValuesRepo<Key, Value>,
     keySerializer: DeserializationStrategy<Key>,
@@ -23,16 +22,10 @@ inline fun <reified Key : Any, reified Value : Any> Route.configureKeyValuesRepo
 ) = configureKeyValuesRepoRoutes(
     originalRepo,
     {
-        serialFormat.decodeFromString(
-            deserializer = keySerializer,
-            string = it
-        )
+        serialFormat.decodeFromString(keySerializer, it)
     },
     {
-        serialFormat.decodeFromString(
-            deserializer = valueSerializer,
-            string = it
-        )
+        serialFormat.decodeFromString(valueSerializer, it)
     }
 )
 

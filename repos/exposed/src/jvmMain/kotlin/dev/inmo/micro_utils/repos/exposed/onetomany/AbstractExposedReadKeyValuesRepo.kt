@@ -30,15 +30,12 @@ abstract class AbstractExposedReadKeyValuesRepo<Key, Value>(
 
     override suspend fun count(): Long = transaction(database) { selectAll().count() }
 
-    /** Mirror the requested range within a single key before reversing the rows on that page. */
     override suspend fun get(
         k: Key,
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<Value> = transaction(database) {
-        val query = selectAll().where {
-            selectById(k)
-        }
+        val query = selectAll().where { selectById(k) }
         val count = query.count()
         val first = pagination.firstIndex.toLong()
         val end = (count - first).coerceAtLeast(minimumValue = 0L)
@@ -81,7 +78,6 @@ abstract class AbstractExposedReadKeyValuesRepo<Key, Value>(
         selectAll().where { selectById(k).and(selectByValue(v)) }.limit(1).any()
     }
 
-    /** Reverse values inside each group while retaining the keys in their original order. */
     override suspend fun getAll(reverseLists: Boolean): Map<Key, List<Value>> = transaction(database) {
         val query = selectAll()
         query.asSequence().map { it.asKey to it.asObject }.groupBy { it.first }.mapValues {
@@ -89,11 +85,8 @@ abstract class AbstractExposedReadKeyValuesRepo<Key, Value>(
         }
     }
 
-    /** Use the same row order for both directions, reversing the resulting values on request. */
     override suspend fun getAll(k: Key, reversed: Boolean): List<Value> = transaction(database) {
-        val query = selectAll().where {
-            selectById(k)
-        }
+        val query = selectAll().where { selectById(k) }
         query.map {
             it.asObject
         }.optionallyReverse(reverse = reversed)

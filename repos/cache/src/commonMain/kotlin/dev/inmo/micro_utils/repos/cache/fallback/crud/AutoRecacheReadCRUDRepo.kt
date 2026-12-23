@@ -85,20 +85,16 @@ open class AutoRecacheReadCRUDRepo<RegisteredObject, Id>(
         originalRepo.getIdsByPagination(pagination)
     }.getOrElse { kvCache.keys(pagination) }
 
-    /** A successful null result invalidates [id]. Only a failed lookup may use the fallback object. */
     override suspend fun getById(id: Id): RegisteredObject? = actionWrapper.wrap {
-        originalRepo.getById(id = id)
+        originalRepo.getById(id)
     }.onSuccess {
         if (it == null) {
             kvCache.unset(toUnset = listOf(element = id))
         } else {
-            kvCache.set(
-                k = idGetter(it),
-                v = it,
-            )
+            kvCache.set(idGetter(it), it)
         }
     }.getOrElse {
-        kvCache.get(k = id)
+        kvCache.get(id)
     }
 
     @OverrideRequireManualInvalidation

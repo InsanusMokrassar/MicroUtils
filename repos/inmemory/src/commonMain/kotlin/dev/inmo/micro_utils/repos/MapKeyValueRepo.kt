@@ -42,16 +42,12 @@ class ReadMapKeyValueRepo<Key, Value>(
         }
     }
 
-    /** Read values in the same key order as [keys], including a reversed final partial page. */
     override suspend fun values(
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<Value> {
         return locker.withReadAcquire {
-            orderedKeys().paginate(
-                with = pagination,
-                reversed = reversed
-            ).changeResults {
+            orderedKeys().paginate(pagination, reversed).changeResults {
                 results.map {
                     map.getValue(key = it)
                 }
@@ -59,32 +55,17 @@ class ReadMapKeyValueRepo<Key, Value>(
         }
     }
 
-    /** Order keys before applying the requested offset. */
-    override suspend fun keys(
-        pagination: Pagination,
-        reversed: Boolean
-    ): PaginationResult<Key> {
+    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<Key> {
         return locker.withReadAcquire {
-            orderedKeys().paginate(
-                with = pagination,
-                reversed = reversed
-            )
+            orderedKeys().paginate(pagination, reversed)
         }
     }
 
-    /** Filter the ordered keys before taking a page in either direction. */
-    override suspend fun keys(
-        v: Value,
-        pagination: Pagination,
-        reversed: Boolean
-    ): PaginationResult<Key> {
+    override suspend fun keys(v: Value, pagination: Pagination, reversed: Boolean): PaginationResult<Key> {
         return locker.withReadAcquire {
             orderedKeys().filter {
                 map[it] == v
-            }.paginate(
-                with = pagination,
-                reversed = reversed
-            )
+            }.paginate(pagination, reversed)
         }
     }
 
@@ -136,9 +117,7 @@ class WriteMapKeyValueRepo<Key, Value>(
                 }
             }
             valuesToNotify
-        }.forEach {
-            _onValueRemoved.emit(it)
-        }
+        }.forEach { _onValueRemoved.emit(it) }
     }
 
     override suspend fun unsetWithValues(toUnset: List<Value>) {
@@ -167,7 +146,6 @@ class MapKeyValueRepo<Key, Value>(
     ReadKeyValueRepo<Key, Value> by ReadMapKeyValueRepo(map, locker),
     WriteKeyValueRepo<Key, Value> by WriteMapKeyValueRepo(map, locker) {
     constructor(map: MutableMap<Key, Value> = mutableMapOf()) : this(map, SmartRWLocker())
-    /** Remove stored keys via [unset] so subscribers receive the same events as for a batch. */
     override suspend fun clear() {
         unset(
             toUnset = locker.withReadAcquire {

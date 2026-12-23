@@ -32,7 +32,6 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
     override val onValueRemoved: Flow<Pair<Key, Value>> = _onValueRemoved.asSharedFlow()
     override val onDataCleared: Flow<Key> = original.onValueRemoved
 
-    /** Scan the underlying keys, including when all stored collections are empty. */
     override suspend fun clearWithValue(v: Value) {
         val keys = mutableSetOf<Key>()
 
@@ -53,12 +52,11 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
         original.unset(k)
     }
 
-    /** Emit only the pairs that actually existed before the successful update. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
         val removed = mutableListOf<Pair<Key, Value>>()
         original.set(
-            toSet = toRemove.mapNotNull { (k, removing) ->
-                val exists = original.get(k = k) ?: return@mapNotNull null
+            toRemove.mapNotNull { (k, removing) ->
+                val exists = original.get(k) ?: return@mapNotNull null
                 val (matching, remaining) = exists.partition {
                     it in removing
                 }
@@ -96,13 +94,12 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
         remove(toRemove)
     }
 
-    /** Append the full list and report occurrences retained by the backing collection, including repeats for lists. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         val added = mutableListOf<Pair<Key, Value>>()
         original.set(
-            toSet = toAdd.mapNotNull { (k, adding) ->
+            toAdd.mapNotNull { (k, adding) ->
                 if (adding.isEmpty()) return@mapNotNull null
-                val previous = original.get(k = k)?.toList().orEmpty()
+                val previous = original.get(k)?.toList().orEmpty()
                 val stored = listToValuesIterable(previous + adding)
                 val appended = stored.drop(n = previous.size)
                 if (appended.isEmpty()) return@mapNotNull null

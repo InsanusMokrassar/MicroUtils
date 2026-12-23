@@ -46,8 +46,6 @@ open class FullReadCRUDCacheRepo<ObjectType, IdType>(
         actualize = { locker.withWriteLock { actualize(it) } }
     )
 
-
-    /** Publish the completeness flag together with the replacement data under the write lock. */
     protected open suspend fun actualizeAll() {
         val snapshot = parentRepo.getAll()
         locker.withWriteLock {
@@ -58,41 +56,18 @@ open class FullReadCRUDCacheRepo<ObjectType, IdType>(
         }
     }
 
-    /** Read a complete page from the source until a full snapshot is available. */
     override suspend fun getByPagination(pagination: Pagination): PaginationResult<ObjectType> = doOrTakeAndActualize(
-        action = {
-            if (snapshotLoaded) {
-                values(pagination = pagination).optional
-            } else {
-                Optional.absent()
-            }
-        },
-        actionElse = {
-            getByPagination(pagination = pagination)
-        },
-        actualize = {
-            if (it.results.isNotEmpty()) actualizeAll()
-        },
+        { if (snapshotLoaded) values(pagination).optional else Optional.absent() },
+        { getByPagination(pagination) },
+        { if (it.results.isNotEmpty()) actualizeAll() }
     )
 
-    /** Read a complete page from the source until a full snapshot is available. */
     override suspend fun getIdsByPagination(pagination: Pagination): PaginationResult<IdType> = doOrTakeAndActualize(
-        action = {
-            if (snapshotLoaded) {
-                keys(pagination = pagination).optional
-            } else {
-                Optional.absent()
-            }
-        },
-        actionElse = {
-            getIdsByPagination(pagination = pagination)
-        },
-        actualize = {
-            if (it.results.isNotEmpty()) actualizeAll()
-        },
+        { if (snapshotLoaded) keys(pagination).optional else Optional.absent() },
+        { getIdsByPagination(pagination) },
+        { if (it.results.isNotEmpty()) actualizeAll() }
     )
 
-    /** Count source records until a complete snapshot has populated the cache. */
     override suspend fun count(): Long = locker.withReadAcquire {
         if (snapshotLoaded) kvCache.count() else parentRepo.count()
     }
@@ -103,20 +78,13 @@ open class FullReadCRUDCacheRepo<ObjectType, IdType>(
         { if (it) parentRepo.getById(id) ?.let { kvCache.set(id, it) } }
     )
 
-    /** Replace any partially cached records on the first full read, including an empty snapshot. */
     override suspend fun getAll(): Map<IdType, ObjectType> = doOrTakeAndActualizeWithWriteLock(
-        action = {
-            if (snapshotLoaded) getAll().optional else Optional.absent()
-        },
-        actionElse = {
-            getAll()
-        },
-        actualize = { snapshot ->
-            kvCache.actualizeAll(clearMode = ActualizeAllClearMode.BeforeSet) {
-                snapshot
-            }
+        { if (snapshotLoaded) getAll().optional else Optional.absent() },
+        { getAll() },
+        { snapshot ->
+            kvCache.actualizeAll(clearMode = ActualizeAllClearMode.BeforeSet) { snapshot }
             snapshotLoaded = true
-        },
+        }
     )
 
     override suspend fun getById(id: IdType): ObjectType? = doOrTakeAndActualizeWithWriteLock(

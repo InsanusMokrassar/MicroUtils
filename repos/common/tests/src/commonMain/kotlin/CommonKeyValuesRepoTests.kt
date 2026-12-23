@@ -331,28 +331,14 @@ abstract class CommonKeyValuesRepoTests : CommonRepoTests<KeyValuesRepo<String, 
         assertEquals(mapOf("second" to listOf("three")), repo.getAll())
     }
 
-    /** R01. Clearing a matching key also removes every sibling while preserving unrelated keys. */
     @Test
     fun R01ClearsEveryKeyContainingTheValue() = runTest {
         val repo = repoCreator()
-        repo.add(
-            toAdd = mapOf(
-                "first" to listOf(
-                    "match",
-                    "sibling",
-                    "match"
-                ),
-                "second" to listOf(element = "other"),
-                "third" to listOf(element = "match")
-            )
-        )
+        repo.add(mapOf("first" to listOf("match", "sibling", "match"), "second" to listOf("other"), "third" to listOf("match")))
 
-        repo.clearWithValue(v = "match")
+        repo.clearWithValue("match")
 
-        assertEquals(
-            expected = mapOf(pair = "second" to listOf(element = "other")),
-            actual = repo.getAll()
-        )
+        assertEquals(mapOf("second" to listOf("other")), repo.getAll())
     }
 
     @Test

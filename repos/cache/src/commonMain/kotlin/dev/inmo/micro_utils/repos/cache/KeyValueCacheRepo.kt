@@ -28,17 +28,10 @@ open class ReadKeyValueCacheRepo<Key,Value>(
         kvCache.contains(key)
     } || parentRepo.contains(key)
 
-    /** Load each value through [get] without holding a read permit across cache writes. */
-    override suspend fun values(
-        pagination: Pagination,
-        reversed: Boolean,
-    ): PaginationResult<Value> {
-        return keys(
-            pagination = pagination,
-            reversed = reversed,
-        ).changeResultsUnchecked {
+    override suspend fun values(pagination: Pagination, reversed: Boolean): PaginationResult<Value> {
+        return keys(pagination, reversed).changeResultsUnchecked {
             results.mapNotNull {
-                get(k = it)
+                get(it)
             }
         }
     }

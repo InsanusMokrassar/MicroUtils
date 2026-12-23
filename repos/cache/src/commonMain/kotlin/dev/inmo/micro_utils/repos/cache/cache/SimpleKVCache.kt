@@ -38,11 +38,8 @@ open class SimpleKVCache<K, V>(
         syncMutex.withLock { makeUnset(toUnset) }
     }
 
-    /** Snapshot the queued keys before [makeUnset] removes the same keys from the queue and backing store. */
     override suspend fun clear() {
-        syncMutex.withLock {
-            makeUnset(toUnset = cacheQueue.toList())
-        }
+        syncMutex.withLock { makeUnset(cacheQueue.toList()) }
     }
 }
 

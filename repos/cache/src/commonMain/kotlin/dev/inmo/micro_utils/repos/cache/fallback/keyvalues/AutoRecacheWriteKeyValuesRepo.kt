@@ -12,9 +12,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 
-/** A write-only source cannot supply the current list after an external write. */
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use AutoRecacheKeyValuesRepo with a KeyValuesRepo.")
-open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> (
+open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject>(
     protected val originalRepo: WriteKeyValuesRepo<Id, RegisteredObject>,
     protected val scope: CoroutineScope,
     protected val kvCache: KeyValueRepo<Id, List<RegisteredObject>>,
@@ -37,8 +36,6 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> (
 
     override val onNewValue: Flow<Pair<Id, RegisteredObject>>
         get() = originalRepo.onNewValue
-
-    /** Clearing a recreated key produces a new event even when the key equals the previous one. */
     override val onDataCleared: Flow<Id>
         get() = originalRepo.onDataCleared
 
@@ -86,20 +83,18 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> (
         kvCache.unset(k)
     }
 
-    /** Remove every requested pair from cached lists, including repeated values. */
     override suspend fun remove(toRemove: Map<Id, List<RegisteredObject>>) {
-        originalRepo.remove(toRemove = toRemove)
+        originalRepo.remove(toRemove)
         toRemove.forEach { (k, v) ->
             storeValues(
                 key = k,
-                values = (kvCache.get(k = k) ?: return@forEach) - v,
+                values = (kvCache.get(k) ?: return@forEach) - v,
             )
         }
     }
 
-    /** Drop all copies of [v] from the fallback, including the last value of a key. */
     override suspend fun removeWithValue(v: RegisteredObject) {
-        originalRepo.removeWithValue(v = v)
+        originalRepo.removeWithValue(v)
         kvCache.getAll().forEach { (key, values) ->
             if (v in values) {
                 storeValues(
@@ -121,14 +116,13 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> (
         }
     }
 
-    /** Prefer the complete list on a cold cache. Keep the accepted batch if a follow-up read fails. */
     override suspend fun add(toAdd: Map<Id, List<RegisteredObject>>) {
         val updates = toAdd.filterValues {
             it.isNotEmpty()
         }.mapValues { (key, values) ->
             kvCache.get(k = key).orEmpty() + values
         }
-        originalRepo.add(toAdd = toAdd)
+        originalRepo.add(toAdd)
         updates.forEach { (key, values) ->
             val stored = if (originalRepo is KeyValuesRepo<Id, RegisteredObject>) {
                 try {

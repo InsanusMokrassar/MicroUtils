@@ -94,9 +94,8 @@ inline fun <reified T : Any> HttpClient.openSecureWebSocketFlow(
 ): Flow<T> = openWebSocketFlow(url, true, checkReconnection, requestBuilder)
 
 /**
- * Streams events from [url], converting HTTP and HTTPS to WS and WSS before applying [requestBuilder].
- * The default [checkReconnection] waits one second after failures to avoid a tight retry loop.
- * A caller-supplied callback controls both the delay and the decision to reconnect.
+ * @param checkReconnection This lambda will be called when it is required to reconnect to websocket to establish
+ * connection. Must return true in case if must be reconnected. By default always reconnecting
  */
 inline fun <reified T : Any> HttpClient.createStandardWebsocketFlow(
     url: String,
@@ -104,12 +103,8 @@ inline fun <reified T : Any> HttpClient.createStandardWebsocketFlow(
         if (failure != null) delay(timeMillis = 1_000L)
         true
     },
-    noinline requestBuilder: HttpRequestBuilder.() -> Unit = {
-    }
-): Flow<T> = openWebSocketFlow(
-    url = url,
-    checkReconnection = checkReconnection,
-) {
+    noinline requestBuilder: HttpRequestBuilder.() -> Unit = {}
+): Flow<T> = openWebSocketFlow(url, checkReconnection) {
     when (this.url.protocol) {
         URLProtocol.HTTP -> this.url.protocol = URLProtocol.WS
         URLProtocol.HTTPS -> this.url.protocol = URLProtocol.WSS

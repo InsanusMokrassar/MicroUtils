@@ -18,37 +18,24 @@ open class ReadKeyValuesCacheRepo<Key,Value>(
     protected val kvCache: KVCache<Key, List<Value>>,
     protected val locker: SmartRWLocker = SmartRWLocker(),
 ) : ReadKeyValuesRepo<Key,Value> by parentRepo, CommonCacheRepo {
-    /** Let [getAll] acquire the cache lock so a miss can safely populate the cache before paging. */
-    override suspend fun get(
-        k: Key,
-        pagination: Pagination,
-        reversed: Boolean,
-    ): PaginationResult<Value> = getAll(
-        k = k,
-        reversed = reversed,
-    ).paginate(with = pagination)
-
-    /** Cache nonempty lists in source order. Empty results leave key existence checks to the source. */
-    override suspend fun getAll(
-        k: Key,
-        reversed: Boolean,
-    ): List<Value> {
+    override suspend fun get(k: Key, pagination: Pagination, reversed: Boolean): PaginationResult<Value> {
+        return getAll(k, reversed).paginate(
+            pagination
+        )
+    }
+    override suspend fun getAll(k: Key, reversed: Boolean): List<Value> {
         val values = locker.withReadAcquire {
-            kvCache.get(k = k)
-        } ?: parentRepo.getAll(k = k).also {
+            kvCache.get(k)
+        } ?: parentRepo.getAll(k).also {
             if (it.isEmpty()) return it
 
             locker.withWriteLock {
-                kvCache.set(
-                    k = k,
-                    v = it,
-                )
+                kvCache.set(k, it)
             }
         }
 
         return values.optionallyReverse(reverse = reversed)
     }
-
     override suspend fun contains(k: Key, v: Value): Boolean = locker.withReadAcquire {
         kvCache.get(k)
     } ?.contains(v) ?: (parentRepo.contains(k, v).also {
@@ -88,10 +75,9 @@ open class KeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Reload cached keys because both additions and replacements publish new values. */
     protected val onNewJob = parentRepo.onNewValue.onEach { (k, _) ->
         refreshCachedKey(k = k)
-    }.launchIn(scope = scope)
+    }.launchIn(scope)
 
     /** Preserve cache misses and avoid creating an entry for a removed key. */
     private suspend fun refreshCachedKey(k: Key) {
@@ -109,22 +95,20 @@ open class KeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** A single removal can delete several equal values or the final value of a key. */
     protected val onRemoveJob = parentRepo.onValueRemoved.onEach { (k, v) ->
         locker.withWriteLock {
-            val remaining = kvCache.get(k = k)?.minus(setOf(element = v)) ?: return@onEach
+            val remaining = kvCache.get(k)?.minus(setOf(v)) ?: return@onEach
             if (remaining.isEmpty()) {
                 kvCache.unset(toUnset = listOf(element = k))
                 return@onEach
             }
 
             kvCache.set(
-                k = k,
-                v = remaining,
+                k,
+                remaining
             )
         }
-    }.launchIn(scope = scope)
-
+    }.launchIn(scope)
     protected val onDataClearedJob = parentRepo.onDataCleared.onEach {
         locker.withWriteLock {
             kvCache.unset(it)

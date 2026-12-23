@@ -17,24 +17,22 @@ class ReadMapCRUDRepo<ObjectType, IdType>(
     private val map: Map<IdType, ObjectType> = emptyMap(),
     private val locker: SmartRWLocker = SmartRWLocker()
 ) : ReadCRUDRepo<ObjectType, IdType> {
-    /** Read the page and its total using a single read permit. */
     override suspend fun getByPagination(pagination: Pagination): PaginationResult<ObjectType> {
         return locker.withReadAcquire {
             map.keys.drop(pagination.firstIndex).take(pagination.size).mapNotNull {
                 map[it]
             }.createPaginationResult(
-                pagination = pagination,
-                commonObjectsNumber = map.size.toLong()
+                pagination,
+                map.size.toLong()
             )
         }
     }
 
-    /** Read IDs and their total under the same lock, including when only one permit exists. */
     override suspend fun getIdsByPagination(pagination: Pagination): PaginationResult<IdType> {
         return locker.withReadAcquire {
             map.keys.drop(pagination.firstIndex).take(pagination.size).createPaginationResult(
-                pagination = pagination,
-                commonObjectsNumber = map.size.toLong()
+                pagination,
+                map.size.toLong()
             )
         }
     }
@@ -101,7 +99,6 @@ abstract class WriteMapCRUDRepo<ObjectType, IdType, InputValueType>(
         }
     }
 
-    /** Apply each update to the preceding state and publish only the last object for each ID. */
     override suspend fun update(values: List<UpdatedValuePair<IdType, InputValueType>>): List<ObjectType> {
         return locker.withWriteLock {
             val updated = mutableMapOf<IdType, ObjectType>()

@@ -11,7 +11,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Duration.Companion.seconds
 
-/** Keep the fallback current through per-key source notifications and periodic full refreshes in [scope]. */
 @Suppress("DEPRECATION")
 open class AutoRecacheKeyValuesRepo<Id, RegisteredObject>(
     protected val kvsRepo: KeyValuesRepo<Id, RegisteredObject>,
@@ -26,12 +25,7 @@ open class AutoRecacheKeyValuesRepo<Id, RegisteredObject>(
     recacheDelay,
     actionWrapper
 ),
-    WriteKeyValuesRepo<Id, RegisteredObject> by AutoRecacheWriteKeyValuesRepo(
-        originalRepo = kvsRepo,
-        scope = scope,
-        kvCache = kvCache,
-        observeChanges = false,
-    ),
+    WriteKeyValuesRepo<Id, RegisteredObject> by AutoRecacheWriteKeyValuesRepo(kvsRepo, scope, kvCache, observeChanges = false),
     KeyValuesRepo<Id, RegisteredObject> {
 
     init {

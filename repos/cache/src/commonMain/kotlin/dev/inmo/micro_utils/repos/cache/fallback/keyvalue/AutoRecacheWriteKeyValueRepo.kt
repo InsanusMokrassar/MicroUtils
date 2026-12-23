@@ -12,11 +12,9 @@ open class AutoRecacheWriteKeyValueRepo<Id, RegisteredObject>(
     protected val scope: CoroutineScope,
     protected val kvCache: KeyValueRepo<Id, RegisteredObject> = MapKeyValueRepo()
 ) : WriteKeyValueRepo<Id, RegisteredObject>, FallbackCacheRepo {
-    /** Forward each removal, including repeated removals after a key has been recreated. */
     override val onValueRemoved: Flow<Id>
         get() = originalRepo.onValueRemoved
 
-    /** Forward each write, including a repeated value after removal of the key. */
     override val onNewValue: Flow<Pair<Id, RegisteredObject>>
         get() = originalRepo.onNewValue
 

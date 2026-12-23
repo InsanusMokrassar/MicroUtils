@@ -59,7 +59,6 @@ abstract class AbstractAndroidCRUDRepo<ObjectType, IdType>(
         }
     }
 
-    /** Returns objects with the table total even when the requested page is empty. */
     override suspend fun getByPagination(pagination: Pagination): PaginationResult<ObjectType> {
         return helper.readableTransaction {
             select(
@@ -73,16 +72,12 @@ abstract class AbstractAndroidCRUDRepo<ObjectType, IdType>(
                     }
                     resultList.createPaginationResult(pagination, count())
                 } else {
-                    emptyList<ObjectType>().createPaginationResult(
-                        pagination = pagination,
-                        commonObjectsNumber = count()
-                    )
+                    emptyList<ObjectType>().createPaginationResult(pagination, count())
                 }
             }
         }
     }
 
-    /** Returns IDs with the table total even when the requested page is empty. */
     override suspend fun getIdsByPagination(pagination: Pagination): PaginationResult<IdType> {
         return helper.readableTransaction {
             select(
@@ -96,10 +91,7 @@ abstract class AbstractAndroidCRUDRepo<ObjectType, IdType>(
                     }
                     resultList.createPaginationResult(pagination, count())
                 } else {
-                    emptyList<IdType>().createPaginationResult(
-                        pagination = pagination,
-                        commonObjectsNumber = count()
-                    )
+                    emptyList<IdType>().createPaginationResult(pagination, count())
                 }
             }
         }

@@ -19,7 +19,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 
-/** A read-only source cannot notify the cache about changes. */
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use FullKeyValuesCacheRepo with a KeyValuesRepo.")
 open class FullReadKeyValuesCacheRepo<Key,Value>(
     protected val parentRepo: ReadKeyValuesRepo<Key, Value>,
@@ -51,18 +50,13 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
         actualize = { locker.withWriteLock { actualize(it) } }
     )
 
-    /** A missing page lookup must leave a deleted key absent from the cache. */
     protected open suspend fun actualizeKey(k: Key) {
-        kvCache.actualizeAll(
-            locker = locker,
-            clearMode = ActualizeAllClearMode.Never,
-        ) {
-            val values = parentRepo.getAll(k = k)
-            if (values.isEmpty()) emptyMap() else mapOf(pair = k to values)
+        kvCache.actualizeAll(locker = locker, clearMode = ActualizeAllClearMode.Never) {
+            val values = parentRepo.getAll(k)
+            if (values.isEmpty()) emptyMap() else mapOf(k to values)
         }
     }
 
-    /** Publish the completeness flag together with the replacement data under the write lock. */
     protected open suspend fun actualizeAll() {
         val snapshot = parentRepo.getAll()
         locker.withWriteLock {
@@ -73,92 +67,49 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Traverse cached values in the requested direction before selecting a page. */
-    override suspend fun get(
-        k: Key,
-        pagination: Pagination,
-        reversed: Boolean,
-    ): PaginationResult<Value> = doOrTakeAndActualize(
-        action = {
-            get(k = k)?.paginate(
-                with = pagination,
-                reversed = reversed,
-            ).optionalOrAbsentIfNull
-        },
-        actionElse = {
-            get(
-                k = k,
-                pagination = pagination,
-                reversed = reversed,
-            )
-        },
-        actualize = {
-            actualizeKey(k = k)
-        },
-    )
+    override suspend fun get(k: Key, pagination: Pagination, reversed: Boolean): PaginationResult<Value> {
+        return doOrTakeAndActualize(
+            {
+                get(k) ?.paginate(pagination, reversed).optionalOrAbsentIfNull
+            },
+            { get(k, pagination, reversed) },
+            { actualizeKey(k) }
+        )
+    }
 
-    /** Cache nonempty lists in source order so reading a deleted key cannot recreate an empty entry. */
-    override suspend fun getAll(
-        k: Key,
-        reversed: Boolean,
-    ): List<Value> = doOrTakeAndActualizeWithWriteLock(
-        action = {
-            get(k = k).optionalOrAbsentIfNull
-        },
-        actionElse = {
-            getAll(k = k)
-        },
-        actualize = {
-            if (it.isNotEmpty()) {
-                kvCache.set(
-                    k = k,
-                    v = it,
-                )
-            }
-        },
-    ).optionallyReverse(reverse = reversed)
+    override suspend fun getAll(k: Key, reversed: Boolean): List<Value> {
+        return doOrTakeAndActualizeWithWriteLock(
+            {
+                get(k).optionalOrAbsentIfNull
+            },
+            { getAll(k) },
+            { if (it.isNotEmpty()) kvCache.set(k, it) }
+        ).optionallyReverse(reversed)
+    }
 
-    /** Cache only complete snapshots in source order and reverse lists for the caller on demand. */
     override suspend fun getAll(reverseLists: Boolean): Map<Key, List<Value>> {
         val snapshot = doOrTakeAndActualizeWithWriteLock(
-            action = {
+            {
                 if (snapshotLoaded) getAll().optional else Optional.absent()
             },
-            actionElse = {
-                getAll()
-            },
-            actualize = { values ->
-                kvCache.actualizeAll(clearMode = ActualizeAllClearMode.BeforeSet) {
-                    values
-                }
+            { getAll() },
+            { values ->
+                kvCache.actualizeAll(clearMode = ActualizeAllClearMode.BeforeSet) { values }
                 snapshotLoaded = true
-            },
+            }
         )
 
         return if (reverseLists) {
-            snapshot.mapValues {
-                it.value.reversed()
-            }
+            snapshot.mapValues { it.value.reversed() }
         } else {
             snapshot
         }
     }
 
-    /** A single cached list cannot supply the complete page of keys. */
-    override suspend fun keys(
-        pagination: Pagination,
-        reversed: Boolean
-    ): PaginationResult<Key> {
+    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<Key> {
         return doOrTakeAndActualize(
             {
-                if (snapshotLoaded) {
-                    keys(
-                        pagination = pagination,
-                        reversed = reversed
-                    ).optional
-                } else {
-                    Optional.absent()
-                }
+                if (snapshotLoaded) keys(pagination, reversed).optional else Optional.absent()
             },
             { parentRepo.keys(pagination, reversed) },
             { actualizeAll() }
@@ -188,36 +139,19 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
         { if (it) actualizeKey(k) }
     )
 
-    /** Filter cached keys before applying direction and page bounds. */
     override suspend fun keys(
         v: Value,
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<Key> = doOrTakeAndActualize(
-        action = {
+        {
             if (!snapshotLoaded) return@doOrTakeAndActualize Optional.absent()
 
-            getAllWithNextPaging {
-                keys(pagination = it)
-            }.filter {
-                get(k = it)?.contains(element = v) == true
-            }.paginate(
-                with = pagination,
-                reversed = reversed,
-            ).takeIf {
-                it.results.isNotEmpty()
-            }.optionalOrAbsentIfNull
+            getAllWithNextPaging { keys(it) }.filter { get(it) ?.contains(v) == true }
+                .paginate(pagination, reversed).takeIf { it.results.isNotEmpty() }.optionalOrAbsentIfNull
         },
-        actionElse = {
-            keys(
-                v = v,
-                pagination = pagination,
-                reversed = reversed,
-            )
-        },
-        actualize = {
-            if (it.results.isNotEmpty()) actualizeAll()
-        },
+        { keys(v, pagination, reversed) },
+        { if (it.results.isNotEmpty()) actualizeAll() }
     )
 
     @OverrideRequireManualInvalidation
@@ -226,14 +160,12 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
     }
 }
 
-/** Create a read-only cache without automatic source notifications. */
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use FullKeyValuesCacheRepo with a KeyValuesRepo.")
 fun <Key, Value> ReadKeyValuesRepo<Key, Value>.cached(
     kvCache: KeyValueRepo<Key, List<Value>>,
     locker: SmartRWLocker = SmartRWLocker(),
 ) = FullReadKeyValuesCacheRepo(this, kvCache, locker)
 
-/** A write-only source cannot supply the current list after an external write. */
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use FullKeyValuesCacheRepo with a KeyValuesRepo.")
 open class FullWriteKeyValuesCacheRepo<Key,Value>(
     parentRepo: WriteKeyValuesRepo<Key, Value>,
@@ -320,15 +252,12 @@ open class FullWriteKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Reconcile additions and replacements without replaying equal values. */
     protected val onNewJob = parentRepo.onNewValue.onEach {
         refresh(key = it.first)
-    }.launchIn(scope = scope)
-
-    /** A later addition can already have restored a removed value. */
+    }.launchIn(scope)
     protected val onRemoveJob = parentRepo.onValueRemoved.onEach {
         refresh(key = it.first)
-    }.launchIn(scope = scope)
+    }.launchIn(scope)
 
     /** A replacement can clear a key before publishing its new values. */
     private val onDataClearedJob = parentRepo.onDataCleared.onEach {
@@ -342,7 +271,6 @@ open class FullWriteKeyValuesCacheRepo<Key,Value>(
     }
 }
 
-/** Create a write cache without guaranteed reconciliation of external writes. */
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use FullKeyValuesCacheRepo with a KeyValuesRepo.")
 fun <Key, Value> WriteKeyValuesRepo<Key, Value>.caching(
     kvCache: KeyValueRepo<Key, List<Value>>,
@@ -350,10 +278,6 @@ fun <Key, Value> WriteKeyValuesRepo<Key, Value>.caching(
     locker: SmartRWLocker = SmartRWLocker(),
 ) = FullWriteKeyValuesCacheRepo(this, kvCache, scope, locker)
 
-/**
- * Refresh changed keys from [kvsRepo] while [scope] is active. External writes become visible
- * after notification processing, even when [skipStartInvalidate] disables the initial snapshot.
- */
 @Suppress("DEPRECATION")
 open class FullKeyValuesCacheRepo<Key,Value>(
     protected val kvsRepo: KeyValuesRepo<Key, Value>,
@@ -386,13 +310,9 @@ open class FullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Clear entire matching keys, repeating the current page as keys are removed. */
     override suspend fun clearWithValue(v: Value) {
         doAllWithCurrentPaging {
-            kvsRepo.keys(
-                v = v,
-                pagination = it,
-            ).also { page ->
+            kvsRepo.keys(v, it).also { page ->
                 page.results.forEach {
                     clear(k = it)
                 }
@@ -415,8 +335,6 @@ open class FullKeyValuesCacheRepo<Key,Value>(
             locker.unlockWrite()
         }
     }
-
-    /** Serialize a full reload with key refreshes so an older snapshot cannot overwrite a newer notification. */
     @OverrideRequireManualInvalidation
     override suspend fun invalidate() {
         locker.withWriteLock {
@@ -434,18 +352,16 @@ open class FullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Replace cached lists with the complete stored lists, including repeated values. */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         locker.withWriteLock {
-            kvsRepo.set(toSet = toSet)
+            kvsRepo.set(toSet)
             refreshKeys(keys = toSet.keys)
         }
     }
 
-    /** Preserve source order and membership for repeated additions and duplicates in a single batch. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         locker.withWriteLock {
-            kvsRepo.add(toAdd = toAdd)
+            kvsRepo.add(toAdd)
             refreshKeys(keys = toAdd.keys)
         }
     }

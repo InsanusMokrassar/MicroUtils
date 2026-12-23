@@ -32,7 +32,6 @@ class KeyValueBasedDefaultStatesManagerRepo<T : State>(
         }
     }
 
-    /** Save the new state and remove the old context only if it still holds [toRemove]. */
     override suspend fun removeAndSet(toRemove: T, toSet: T) {
         locker.withWriteLock {
             when {
