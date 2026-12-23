@@ -2,6 +2,27 @@
 
 ## 0.33.4
 
+* `Breaking changes`:
+  * `KeyValuesRepo`:
+    * Use `removeWithValue(v)` to remove all occurrences of `v` while keeping other values. `clearWithValue(v)` now deletes every key containing `v` and all its values.
+    * Treat values as ordered lists. `add` preserves duplicates, `set` replaces the entire list and `count` includes every occurrence.
+    * Check custom `UNIQUE(key, value)` constraints before upgrading. A duplicate insert can fail after `ExposedKeyValuesRepo.set` has already cleared the affected keys.
+    * Process every list for a repeated key in batch `add` and `remove` calls. Previously only the last list took effect.
+    * Remove all matching occurrences with `remove`. Removing the last value or calling `set(key, emptyList())` deletes the key.
+  * `CRUD`:
+    * Apply batch `update` entries in order. Return only the final object per updated ID and emit it once via `updatedObjectsFlow`.
+  * `Adapters`:
+    * Handle `null` for missing keys in `ReadKeyValueFromKeyValuesRepo.get`. Lookups by list now match both order and duplicate counts.
+    * Count individual values in `ReadKeyValuesFromKeyValueRepo.count()`. Use `keys(pagination).objectsNumber` for the key count.
+  * `Cache`:
+    * Evict cached entries when `AutoRecache` CRUD and key-value lookups succeed with `null`. Only failed lookups fall back to cached data.
+    * Route all writes through the cache wrapper when the source only supports writes. Bypassing the wrapper can leave cached lists stale.
+    * Migrate to `FullKeyValuesCacheRepo`, `DirectFullKeyValuesCacheRepo` or `AutoRecacheKeyValuesRepo` backed by a `KeyValuesRepo`. The separate read-only and write-only variants are deprecated and will soon be unavailable for direct instantiation.
+    * Give `Full` and `DirectFull` key-values caches a scope that ends with the cache. They subscribe to changes even with `skipStartInvalidate = true`.
+  * `Ktor`:
+    * Require `reified IdType` in all `KtorReadCRUDRepoClient` factories to fix ID page and map decoding. Pass a concrete type or reify the ID type in inline wrappers.
+    * Handle HTTP errors from `KtorReadCRUDRepoClient.getById` and `KtorReadKeyValueRepoClient.get` even when the client defaults to `expectSuccess = false`. HTTP 204 still returns `null`.
+
 * `Repos`:
   * `Common`:
     * Preserve list order and duplicates in `KeyValuesRepo.add` and `set`. Count each occurrence and return each matching key once.
