@@ -1,5 +1,6 @@
 package dev.inmo.micro_utils.fsm.repos.common
 
+import dev.inmo.kslog.common.KSLog
 import dev.inmo.micro_utils.fsm.common.State
 import dev.inmo.micro_utils.fsm.common.managers.DefaultStatesManager
 import dev.inmo.micro_utils.fsm.common.managers.InMemoryDefaultStatesManagerRepo
@@ -27,6 +28,19 @@ class StateRepositoryTests {
     /** R36. A move must remove the old context without removing an unrelated replacement. */
     @Test
     fun R36MoveRemovesOnlyThePreviousOwner() = runTest {
+        val previousLogger = KSLog.default
+        try {
+            KSLog.default = KSLog { _, _, _, _ ->
+                // Android host tests have no implementation of android.util.Log.
+            }
+            verifyContextMove()
+        } finally {
+            KSLog.default = previousLogger
+        }
+    }
+
+    /** Move a chain from A to B, then retry the move after another state has claimed A. */
+    private suspend fun verifyContextMove() {
         val entries = mutableMapOf<Any, State>()
         val store = object : KeyValueRepo<Any, State> {
             /** The manager accesses the store directly, without observing writes. */
