@@ -25,6 +25,8 @@
     * Reverse values within each key in `get` and `getAll`.
     * Emit each deleted CRUD ID once and skip missing IDs.
   * `Android`:
+    * Track SQLite table versions by database and table name when `StandardSQLHelper` or the SQL version factories use `SharedPreferences`.
+    * Migrate each legacy table-only key to the first database that already contains the table. Leave the key untouched when opening an empty database.
     * Roll back the entire `OneToManyAndroidRepo.set` transaction on insertion failure and publish changes only after commit.
     * Page values in insertion order or reverse order and compute key page totals from distinct matching keys.
     * Decode keys correctly in `removeWithValue` and preserve total counts on empty CRUD pages.
@@ -37,7 +39,10 @@
     * Fix bulk deletion and preserve empty page metadata in `Full` and `DirectFull` repositories.
     * Evict stale entries after successful lookups of missing records in `AutoRecache` and retain complete fallback lists after partial reads.
     * Fix filtered fallback pagination and deliver repeated removal and clear events after key recreation.
-    * Refresh cached lists from readable sources and track writes through the wrapper for write-only sources.
+    * Refresh affected keys in `FullKeyValuesCacheRepo`, `DirectFullKeyValuesCacheRepo` and `AutoRecacheKeyValuesRepo` when the source reports additions, removals or clears.
+    * Serialize full reloads and per-key updates so a slow snapshot cannot overwrite newer changes.
+    * Deprecate the separate read-only and write-only variants of these caches and their `cached`, `caching` and `directlyCached` overloads.
+    * Track writes through write-only wrappers. Direct writes to a write-only source can still leave stale entries.
   * `Ktor`:
     * Encode string query parameters once and distinguish an explicit `null` value filter from an omitted filter.
     * Require a reified `IdType` in `KtorReadCRUDRepoClient` factories to deserialize ID pages and maps correctly.
@@ -45,7 +50,9 @@
     * Include the repository `subpart` in WebSocket subscription URLs.
   * `Tests`:
     * Add regression tests for repository contracts, adapters, file events, SQLite transactions, caches and Ktor transport.
-    * Add opt-in tests for shared table versions across Android databases and writes that bypass write-only cache wrappers.
+    * Test independent table versions across Android databases, migration from table-only keys and schema upgrades after reopening both databases.
+    * Test external cache updates during startup, slow snapshot loads and unbuffered batch writes.
+    * Add an opt-in test for writes that bypass write-only cache wrappers.
     * Increase `creatingWorksProperly` test timeouts from 120 to 240 seconds.
 * `Pagination`:
   * Revisit the current page in `doAllWithCurrentPaging` to avoid skipping entries during bulk deletion.
@@ -55,7 +62,8 @@
 * `FSM`:
   * Remove the old context when moving a state in `KeyValueBasedDefaultStatesManagerRepo`.
   * Protect replacement states from stale removal requests in `InMemoryDefaultStatesManagerRepo`.
-  * Add regression tests for context changes and stale removals.
+  * Synchronize reads and writes in `InMemoryDefaultStatesManagerRepo` with `SmartRWLocker`. Hold a single write lock across `removeAndSet` so readers cannot observe a partial move.
+  * Test context changes, stale removals and snapshots requested during `removeAndSet`.
 
 ## 0.33.3
 

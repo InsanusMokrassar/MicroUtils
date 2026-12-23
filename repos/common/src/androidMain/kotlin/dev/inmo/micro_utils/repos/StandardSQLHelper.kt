@@ -4,13 +4,14 @@ import android.content.Context
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import dev.inmo.micro_utils.coroutines.safely
-import dev.inmo.micro_utils.repos.keyvalue.keyValueStore
 import dev.inmo.micro_utils.repos.versions.*
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
+/**
+ * Opens the SQLite database [name] and tracks table versions independently of other databases.
+ *
+ * @param useSharedPreferencesForVersions Store versions in preferences and migrate legacy
+ * table-name keys on first access to an existing table. By default, store versions in SQLite.
+ */
 class StandardSQLHelper(
     context: Context,
     name: String,
@@ -24,15 +25,17 @@ class StandardSQLHelper(
 
         override fun onUpgrade(db: SQLiteDatabase?, oldVersion: Int, newVersion: Int) {}
     }
+
+    /** Tracks versions for tables in [sqlOpenHelper] using the selected storage. */
     val versionsRepo: VersionsRepo<SQLiteOpenHelper> by lazy {
         StandardVersionsRepo(
-            if (useSharedPreferencesForVersions) {
-                KeyValueBasedVersionsRepoProxy(
-                    context.keyValueStore("AndroidSPStandardVersionsRepo"),
-                    sqlOpenHelper
+            proxy = if (useSharedPreferencesForVersions) {
+                context.sharedPreferencesVersionsProxy(
+                    database = sqlOpenHelper,
+                    preferencesName = "AndroidSPStandardVersionsRepo"
                 )
             } else {
-                AndroidSQLStandardVersionsRepoProxy(sqlOpenHelper)
+                AndroidSQLStandardVersionsRepoProxy(database = sqlOpenHelper)
             }
         )
     }

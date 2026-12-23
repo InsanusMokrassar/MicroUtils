@@ -6,6 +6,9 @@ import dev.inmo.micro_utils.fsm.common.managers.InMemoryDefaultStatesManagerRepo
 import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.pagination.utils.paginate
 import dev.inmo.micro_utils.repos.KeyValueRepo
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -117,5 +120,38 @@ class StateRepositoryTests {
 
         repo.removeState(state = replacement)
         assertNull(actual = repo.getContextState(context = "A"))
+    }
+
+    /** A snapshot requested during a context move must see the completed move. */
+    @Test
+    fun inMemorySnapshotWaitsForContextMove() = runTest {
+        val removed = CompletableDeferred<Unit>()
+        val backing = mutableMapOf<Any, State>()
+        val map = object : MutableMap<Any, State> by backing {
+            /** Resume the waiting reader as soon as the old context disappears. */
+            override fun remove(key: Any): State? {
+                val previous = backing.remove(key = key)
+                removed.complete(value = Unit)
+                return previous
+            }
+        }
+        val repo = InMemoryDefaultStatesManagerRepo(map = map)
+        val old = state(id = "A")
+        val next = state(id = "B")
+        repo.set(state = old)
+
+        val snapshot = async(context = Dispatchers.Unconfined) {
+            removed.await()
+            repo.getStates()
+        }
+        repo.removeAndSet(
+            toRemove = old,
+            toSet = next
+        )
+
+        assertEquals(
+            expected = listOf(element = next),
+            actual = snapshot.await()
+        )
     }
 }

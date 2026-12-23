@@ -2,6 +2,7 @@ package dev.inmo.micro_utils.repos
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.SharedPreferences
 import android.database.Cursor
 import android.database.sqlite.SQLiteException
 import androidx.test.platform.app.InstrumentationRegistry
@@ -12,6 +13,9 @@ import dev.inmo.micro_utils.pagination.nextPage
 import dev.inmo.micro_utils.repos.crud.AbstractMutableAndroidCRUDRepo
 import dev.inmo.micro_utils.repos.keyvalue.keyValueStore
 import dev.inmo.micro_utils.repos.onetomany.OneToManyAndroidRepo
+import dev.inmo.micro_utils.repos.versions.versionsKeyValueRepo
+import dev.inmo.micro_utils.repos.versions.versionsKeyValueRepoForSQL
+import dev.inmo.micro_utils.repos.versions.versionsRepo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +26,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.serializer
-import org.junit.Assume.assumeTrue
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -182,13 +185,11 @@ class AndroidRepositoryTests {
         assertTrue(actual = cleared.isEmpty())
     }
 
-    /** Pass the instrumentation argument runR12=true to check creation of same-named tables in two files. */
-    @Test
-    fun R12_sharedPreferencesSeparateDatabaseVersions() = databaseTest { first ->
-        assumeTrue(
-            "R12 needs migration of shared table versions. Enable with runR12=true.",
-            InstrumentationRegistry.getArguments().getString("runR12").toBoolean()
-        )
+    /** Runs [block] with two database files and removes only the test table's version keys. */
+    private fun versionTest(
+        preferencesName: String = "AndroidSPStandardVersionsRepo",
+        block: suspend (StandardSQLHelper, StandardSQLHelper, String, SharedPreferences) -> Unit
+    ) = databaseTest { first ->
         val name = "other-${UUID.randomUUID()}.db"
         val second = StandardSQLHelper(
             context = context,
@@ -196,40 +197,181 @@ class AndroidRepositoryTests {
             useSharedPreferencesForVersions = true
         )
         val table = "person_${System.nanoTime()}"
-        val created = mutableListOf<String>()
+        val preferences = context.getSharedPreferences(
+            preferencesName,
+            Context.MODE_PRIVATE
+        )
 
         try {
-            for (helper in listOf(
+            block(
                 first,
                 second,
-                first,
-                second
-            )) {
-                helper.versionsRepo.setTableVersion(
-                    tableName = table,
-                    version = 1,
-                    onCreate = {
-                        writableDatabase.execSQL("CREATE TABLE $table(id INTEGER PRIMARY KEY)")
-                        created.add(element = databaseName!!)
-                    }
-                )
-            }
-
-            assertEquals(
-                expected = listOf(
-                    first.sqlOpenHelper.databaseName,
-                    name
-                ),
-                actual = created
+                table,
+                preferences
             )
         } finally {
             second.sqlOpenHelper.close()
             context.deleteDatabase(name)
-            context.getSharedPreferences(
-                "AndroidSPStandardVersionsRepo",
-                Context.MODE_PRIVATE
-            ).edit().remove(table).commit()
+            val editor = preferences.edit()
+            for (key in preferences.all.keys) {
+                if (key == table || key.endsWith(":$table")) {
+                    editor.remove(key)
+                }
+            }
+            editor.commit()
         }
+    }
+
+    /** Each database must create its own table once and remember its own version. */
+    @Test
+    fun R12_sharedPreferencesSeparateDatabaseVersions() = versionTest { first, second, table, preferences ->
+        val created = mutableListOf<String>()
+
+        for (helper in listOf(
+            first,
+            second,
+            first,
+            second
+        )) {
+            helper.versionsRepo.setTableVersion(
+                tableName = table,
+                version = 1,
+                onCreate = {
+                    writableDatabase.execSQL("CREATE TABLE $table(id INTEGER PRIMARY KEY)")
+                    created.add(element = databaseName!!)
+                }
+            )
+        }
+
+        assertEquals(
+            expected = listOf(
+                first.sqlOpenHelper.databaseName,
+                second.sqlOpenHelper.databaseName
+            ),
+            actual = created
+        )
+        assertFalse(actual = preferences.contains(table))
+    }
+
+    /** An empty database opened first must leave the legacy version for the existing table. */
+    @Test
+    fun R12_migrateExistingTableAfterOpeningEmptyDatabase() = versionTest { first, second, table, preferences ->
+        first.sqlOpenHelper.writableDatabase.execSQL("CREATE TABLE $table(id INTEGER PRIMARY KEY)")
+        preferences.edit().putInt(
+            table,
+            2
+        ).commit()
+
+        second.versionsRepo.setTableVersion(
+            tableName = table,
+            version = 1,
+            onCreate = {
+                writableDatabase.execSQL("CREATE TABLE $table(id INTEGER PRIMARY KEY)")
+            }
+        )
+        assertEquals(
+            expected = 2,
+            actual = preferences.all[table]
+        )
+
+        first.versionsRepo.setTableVersion(
+            tableName = table,
+            version = 2,
+            onCreate = { error("Existing table recreated") },
+            onUpdate = { from, to -> error("Repeated migration $from -> $to") }
+        )
+        assertFalse(actual = preferences.contains(table))
+
+        val updates = mutableListOf<Pair<Int, Int>>()
+        for (helper in listOf(
+            first,
+            second
+        )) {
+            helper.sqlOpenHelper.close()
+            val reopened = StandardSQLHelper(
+                context = context,
+                name = helper.sqlOpenHelper.databaseName!!,
+                useSharedPreferencesForVersions = true
+            )
+
+            try {
+                reopened.versionsRepo.setTableVersion(
+                    tableName = table,
+                    version = 3,
+                    onCreate = { error("Missing version for $databaseName") },
+                    onUpdate = { previous, next ->
+                        writableDatabase.execSQL("ALTER TABLE $table ADD COLUMN v$next INTEGER")
+                        updates.add(element = previous to next)
+                    }
+                )
+            } finally {
+                reopened.sqlOpenHelper.close()
+            }
+        }
+
+        assertEquals(
+            expected = listOf(
+                2 to 3,
+                1 to 2,
+                2 to 3
+            ),
+            actual = updates
+        )
+    }
+
+    /** All SQL preference factories share scoped versions and prefer them over legacy entries. */
+    @Test
+    fun R12_sqlFactoriesPreferDatabaseVersion() = versionTest(
+        preferencesName = "SPVersionsRepo"
+    ) { first, second, table, preferences ->
+        first.sqlOpenHelper.writableDatabase.execSQL("CREATE TABLE $table(id INTEGER PRIMARY KEY)")
+        preferences.edit().putInt(
+            table,
+            2
+        ).commit()
+        context.versionsKeyValueRepoForSQL(database = first.sqlOpenHelper).setTableVersion(
+            tableName = table,
+            version = 2,
+            onCreate = { error("Existing table recreated") }
+        )
+        assertFalse(actual = preferences.contains(table))
+
+        context.versionsKeyValueRepo(database = second.sqlOpenHelper).setTableVersion(
+            tableName = table,
+            version = 1,
+            onCreate = {
+                writableDatabase.execSQL("CREATE TABLE $table(id INTEGER PRIMARY KEY)")
+            }
+        )
+        assertFalse(actual = preferences.contains(table))
+
+        context.versionsKeyValueRepo(database = Unit).setTableVersion(
+            tableName = table,
+            version = 1
+        )
+        assertEquals(
+            expected = 1,
+            actual = preferences.all[table]
+        )
+
+        val updates = mutableListOf<Int>()
+        versionsRepo(
+            context = context,
+            database = first.sqlOpenHelper
+        ).setTableVersion(
+            tableName = table,
+            version = 3,
+            onCreate = { error("Existing scoped version ignored") },
+            onUpdate = { from, _ -> updates.add(element = from) }
+        )
+        assertEquals(
+            expected = listOf(element = 2),
+            actual = updates
+        )
+        assertEquals(
+            expected = 1,
+            actual = preferences.all[table]
+        )
     }
 
     /** Successful preference deletion must invalidate cached reads before returning. */
