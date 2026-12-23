@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.33.4
+## 0.34.0
 
 * `Breaking changes`:
   * `KeyValuesRepo`:
