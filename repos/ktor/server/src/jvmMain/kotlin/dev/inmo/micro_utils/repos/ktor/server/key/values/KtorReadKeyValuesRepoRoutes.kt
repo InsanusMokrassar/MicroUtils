@@ -10,7 +10,6 @@ import dev.inmo.micro_utils.repos.ktor.common.containsRoute
 import dev.inmo.micro_utils.repos.ktor.common.countRoute
 import dev.inmo.micro_utils.repos.ktor.common.one_to_many.*
 import io.ktor.server.application.call
-import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.utils.io.InternalAPI
@@ -21,6 +20,7 @@ import kotlinx.serialization.*
  * Registers GET handlers for value pages, key pages, membership and counts. Reading a list
  * or checking membership requires a `key` and returns HTTP 400 if it is absent. Pages use
  * `ppage`, `psize` and an optional `reversed` flag that defaults to false.
+ * Registration captures the response types for pages, Boolean membership results and Long counts.
  *
  * The presence of `value` selects filtered keys or pair membership even if [valueDeserializer]
  * decodes the parameter to null. Count uses the supplied key when [keyDeserializer] returns
@@ -34,6 +34,8 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
 ) {
     val paginationWithValuesTypeInfo = typeInfo<PaginationResult<Value>>()
     val paginationWithKeysTypeInfo = typeInfo<PaginationResult<Key>>()
+    val containsTypeInfo = typeInfo<Boolean>()
+    val countTypeInfo = typeInfo<Long>()
 
     get(getRoute) {
         val key = keyDeserializer(
@@ -70,7 +72,8 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
         } ?: originalRepo.contains(key)
 
         call.respond(
-            contains
+            message = contains,
+            typeInfo = containsTypeInfo
         )
     }
 
@@ -78,8 +81,12 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
         val id = call.getQueryParameter(keyParameterName) ?.let {
             keyDeserializer(it)
         }
+
         call.respond(
-            id ?.let { originalRepo.count(it) } ?: originalRepo.count()
+            message = id ?.let {
+                originalRepo.count(k = it)
+            } ?: originalRepo.count(),
+            typeInfo = countTypeInfo
         )
     }
 }

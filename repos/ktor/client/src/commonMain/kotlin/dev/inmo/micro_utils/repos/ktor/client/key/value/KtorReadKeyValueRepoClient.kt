@@ -3,6 +3,8 @@ package dev.inmo.micro_utils.repos.ktor.client.key.value
 import dev.inmo.micro_utils.ktor.common.*
 import dev.inmo.micro_utils.pagination.*
 import dev.inmo.micro_utils.repos.ReadKeyValueRepo
+import dev.inmo.micro_utils.repos.ktor.client.containsTypeInfo
+import dev.inmo.micro_utils.repos.ktor.client.countTypeInfo
 import dev.inmo.micro_utils.repos.ktor.common.*
 import dev.inmo.micro_utils.repos.ktor.common.containsRoute
 import dev.inmo.micro_utils.repos.ktor.common.keyParameterName
@@ -60,7 +62,7 @@ class KtorReadKeyValueRepoClient<Key, Value>(
         contentType(contentType)
     }.takeIf { it.status != HttpStatusCode.NoContent } ?.body<Value>(objectType)
 
-    /** Requests a Boolean membership check using the same key serialization as [get]. */
+    /** Uses the same key serialization as [get] and decodes the membership result as a [Boolean]. */
     override suspend fun contains(key: Key): Boolean = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -69,7 +71,7 @@ class KtorReadKeyValueRepoClient<Key, Value>(
         )
     ) {
         contentType(contentType)
-    }.body()
+    }.body(typeInfo = containsTypeInfo)
 
     /** Decodes the complete server mapping from one response using [mapKeyValueTypeInfo]. */
     override suspend fun getAll(): Map<Key, Value> = httpClient.get(
@@ -119,7 +121,7 @@ class KtorReadKeyValueRepoClient<Key, Value>(
         contentType(contentType)
     }.body(paginationResultIdsTypeInfo)
 
-    /** Reads the server's entry count without transferring the keys or values. */
+    /** Decodes the entry count as a [Long] without transferring the keys or values. */
     override suspend fun count(): Long = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -127,7 +129,7 @@ class KtorReadKeyValueRepoClient<Key, Value>(
         )
     ) {
         contentType(contentType)
-    }.body()
+    }.body(typeInfo = countTypeInfo)
 }
 
 /**

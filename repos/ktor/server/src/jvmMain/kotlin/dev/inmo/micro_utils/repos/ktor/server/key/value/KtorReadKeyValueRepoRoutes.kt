@@ -22,6 +22,7 @@ import kotlinx.serialization.*
 
 /**
  * Registers GET handlers for lookup, membership, key and value pages, the full map and count.
+ * Registration captures the response types, including both type arguments of the full map.
  * Lookup and membership pass the URL-decoded `key` to [idDeserializer], returning HTTP 400
  * if the parameter is missing. A null lookup result becomes HTTP 204 No Content.
  *
@@ -34,8 +35,12 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValueRepoRoutes (
     noinline idDeserializer: suspend (String) -> Key,
     noinline valueDeserializer: suspend (String) -> Value
 ) {
+    val valueTypeInfo = typeInfo<Value>()
     val paginationWithValuesTypeInfo = typeInfo<PaginationResult<Value>>()
     val paginationWithKeysTypeInfo = typeInfo<PaginationResult<Key>>()
+    val containsTypeInfo = typeInfo<Boolean>()
+    val mapTypeInfo = typeInfo<Map<Key, Value>>()
+    val countTypeInfo = typeInfo<Long>()
 
     get(getRoute) {
         val key = idDeserializer(
@@ -43,7 +48,10 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValueRepoRoutes (
         )
 
         originalRepo.get(key) ?.let {
-            call.respond(it)
+            call.respond(
+                message = it,
+                typeInfo = valueTypeInfo
+            )
         } ?: call.respond(HttpStatusCode.NoContent)
     }
 
@@ -75,15 +83,24 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValueRepoRoutes (
             call.getQueryParameterOrSendError(keyParameterName) ?: return@get
         )
 
-        call.respond(originalRepo.contains(key))
+        call.respond(
+            message = originalRepo.contains(key = key),
+            typeInfo = containsTypeInfo
+        )
     }
 
     get(getAllRoute) {
-        call.respond(originalRepo.getAll())
+        call.respond(
+            message = originalRepo.getAll(),
+            typeInfo = mapTypeInfo
+        )
     }
 
     get(countRoute) {
-        call.respond(originalRepo.count())
+        call.respond(
+            message = originalRepo.count(),
+            typeInfo = countTypeInfo
+        )
     }
 }
 

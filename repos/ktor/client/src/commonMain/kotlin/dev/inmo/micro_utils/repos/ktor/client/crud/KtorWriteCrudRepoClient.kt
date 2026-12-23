@@ -11,6 +11,7 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import io.ktor.util.reflect.typeInfo
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -78,7 +79,8 @@ class KtorWriteCrudRepoClient<ObjectType, IdType, InputValue> (
     /** Provides the standard Ktor body conversion and WebSocket defaults for the CRUD writer. */
     companion object {
         /**
-         * Configures Ktor to send typed lists with [contentType] and decode lists of stored objects.
+         * Captures the request types for lists of inputs, update pairs and IDs sent with [contentType].
+         * Creation and update responses both use the stored object list type.
          * Each default stream requires the WebSockets plugin and reconnects while collected,
          * waiting one second after a failed connection or read.
          */
@@ -95,26 +97,46 @@ class KtorWriteCrudRepoClient<ObjectType, IdType, InputValue> (
             deletedObjectsIdsFlow: Flow<IdType> = httpClient.createStandardWebsocketFlow(
                 buildStandardUrl(baseUrl, deletedObjectsIdsFlowRouting),
             ),
-        ) = KtorWriteCrudRepoClient<ObjectType, IdType, InputValue>(
-            baseUrl,
-            httpClient,
-            newObjectsFlow,
-            updatedObjectsFlow,
-            deletedObjectsIdsFlow,
-            {
-                contentType(contentType)
-                setBody(it)
-            },
-            {
-                contentType(contentType)
-                setBody(it)
-            },
-            {
-                contentType(contentType)
-                setBody(it)
-            },
-            { body() },
-            { body() }
-        )
+        ): KtorWriteCrudRepoClient<ObjectType, IdType, InputValue> {
+            val inputListTypeInfo = typeInfo<List<InputValue>>()
+            val updateListTypeInfo = typeInfo<List<UpdatedValuePair<IdType, InputValue>>>()
+            val idListTypeInfo = typeInfo<List<IdType>>()
+            val objectListTypeInfo = typeInfo<List<ObjectType>>()
+
+            return KtorWriteCrudRepoClient(
+                baseUrl = baseUrl,
+                httpClient = httpClient,
+                newObjectsFlow = newObjectsFlow,
+                updatedObjectsFlow = updatedObjectsFlow,
+                deletedObjectsIdsFlow = deletedObjectsIdsFlow,
+                createSetup = {
+                    contentType(type = contentType)
+                    setBody(
+                        body = it,
+                        bodyType = inputListTypeInfo
+                    )
+                },
+                updateSetup = {
+                    contentType(type = contentType)
+                    setBody(
+                        body = it,
+                        bodyType = updateListTypeInfo
+                    )
+                },
+                deleteByIdSetup = {
+                    contentType(type = contentType)
+                    setBody(
+                        body = it,
+                        bodyType = idListTypeInfo
+                    )
+                },
+                createBodyGetter = {
+                    body(typeInfo = objectListTypeInfo)
+                },
+                updateBodyGetter = {
+                    body(typeInfo = objectListTypeInfo)
+                }
+            )
+        }
     }
 }

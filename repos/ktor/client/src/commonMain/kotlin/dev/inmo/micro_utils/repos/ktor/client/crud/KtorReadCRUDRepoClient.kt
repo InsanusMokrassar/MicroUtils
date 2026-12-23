@@ -3,6 +3,8 @@ package dev.inmo.micro_utils.repos.ktor.client.crud
 import dev.inmo.micro_utils.ktor.common.*
 import dev.inmo.micro_utils.pagination.*
 import dev.inmo.micro_utils.repos.ReadCRUDRepo
+import dev.inmo.micro_utils.repos.ktor.client.containsTypeInfo
+import dev.inmo.micro_utils.repos.ktor.client.countTypeInfo
 import dev.inmo.micro_utils.repos.ktor.common.countRouting
 import dev.inmo.micro_utils.repos.ktor.common.crud.*
 import dev.inmo.micro_utils.repos.ktor.common.getAllRoute
@@ -70,7 +72,7 @@ class KtorReadCRUDRepoClient<ObjectType, IdType> (
         contentType(contentType)
     }.takeIf { it.status != HttpStatusCode.NoContent } ?.body<ObjectType>(objectType)
 
-    /** Sends the same ID query as [getById] to the membership route and decodes its Boolean response. */
+    /** Sends the same ID query as [getById] and decodes the membership result as a [Boolean]. */
     override suspend fun contains(id: IdType): Boolean = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -81,7 +83,7 @@ class KtorReadCRUDRepoClient<ObjectType, IdType> (
         )
     ) {
         contentType(contentType)
-    }.body()
+    }.body(typeInfo = containsTypeInfo)
 
     /** Decodes the entire ID-to-object map from one response using [mapTypeInfo]. */
     override suspend fun getAll(): Map<IdType, ObjectType> = httpClient.get(
@@ -93,7 +95,7 @@ class KtorReadCRUDRepoClient<ObjectType, IdType> (
         contentType(contentType)
     }.body(mapTypeInfo)
 
-    /** Reads the total reported by the count endpoint without requesting any object pages. */
+    /** Decodes the total as a [Long] without requesting any object pages. */
     override suspend fun count(): Long = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -101,7 +103,7 @@ class KtorReadCRUDRepoClient<ObjectType, IdType> (
         )
     ) {
         contentType(contentType)
-    }.body()
+    }.body(typeInfo = countTypeInfo)
 }
 
 /**

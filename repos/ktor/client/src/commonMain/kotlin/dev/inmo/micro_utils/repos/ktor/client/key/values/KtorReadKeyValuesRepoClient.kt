@@ -3,6 +3,8 @@ package dev.inmo.micro_utils.repos.ktor.client.key.values
 import dev.inmo.micro_utils.ktor.common.*
 import dev.inmo.micro_utils.pagination.*
 import dev.inmo.micro_utils.repos.ReadKeyValuesRepo
+import dev.inmo.micro_utils.repos.ktor.client.containsTypeInfo
+import dev.inmo.micro_utils.repos.ktor.client.countTypeInfo
 import dev.inmo.micro_utils.repos.ktor.common.*
 import dev.inmo.micro_utils.repos.ktor.common.one_to_many.*
 import dev.inmo.micro_utils.repos.ktor.common.reversedParameterName
@@ -79,7 +81,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         contentType(contentType)
     }.body(paginationResultKeysTypeInfo)
 
-    /** Omits the value parameter to check membership of [k] alone. */
+    /** Omits the value parameter and decodes membership of [k] as a [Boolean]. */
     override suspend fun contains(k: Key): Boolean = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -88,9 +90,9 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         )
     ) {
         contentType(contentType)
-    }.body()
+    }.body(typeInfo = containsTypeInfo)
 
-    /** Sends both query parameters to check whether the list for [k] contains [v]. */
+    /** Sends both query parameters and decodes membership of [v] in the list for [k] as a [Boolean]. */
     override suspend fun contains(k: Key, v: Value): Boolean = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -100,9 +102,9 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         )
     ) {
         contentType(contentType)
-    }.body()
+    }.body(typeInfo = containsTypeInfo)
 
-    /** Omits the key parameter to request the total number of stored value occurrences across all keys. */
+    /** Omits the key parameter and decodes the total number of stored value occurrences as a [Long]. */
     override suspend fun count(): Long = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -110,9 +112,9 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         )
     ) {
         contentType(contentType)
-    }.body()
+    }.body(typeInfo = countTypeInfo)
 
-    /** Scopes the count request to [k] to obtain its list length, including duplicates. */
+    /** Decodes the length of the list for [k] as a [Long], including duplicate occurrences. */
     override suspend fun count(k: Key): Long = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -121,7 +123,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         )
     ) {
         contentType(contentType)
-    }.body()
+    }.body(typeInfo = countTypeInfo)
 }
 
 /** Derives key and value page types from [Key] and [Value]. Both serializers supply URL-safe query values. */
