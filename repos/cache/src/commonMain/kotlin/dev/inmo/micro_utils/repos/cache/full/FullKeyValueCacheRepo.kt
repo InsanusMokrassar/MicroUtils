@@ -277,11 +277,17 @@ open class FullKeyValueCacheRepo<Key,Value>(
                 kvRepo.set(toSet = toSet)
             }
         ) {
-            kvCache.set(
-                toSet = toSet.filter {
-                    parentRepo.contains(key = it.key)
+            val doSet = mutableMapOf<Key, Value>()
+            val doUnset = mutableListOf<Key>()
+            toSet.forEach { (k, v) ->
+                val actualValue = kvRepo.get(k)
+                when {
+                    actualValue == null -> doUnset.add(k)
+                    else -> doSet[k] = actualValue
                 }
-            )
+            }
+            kvCache.set(toSet = doSet)
+            kvCache.unset(doUnset)
         }
     }
 

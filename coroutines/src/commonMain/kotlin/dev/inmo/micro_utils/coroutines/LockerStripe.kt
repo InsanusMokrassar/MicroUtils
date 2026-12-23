@@ -1,5 +1,9 @@
 package dev.inmo.micro_utils.coroutines
 
+import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.InvocationKind
+import kotlin.contracts.contract
+
 /**
  * Maps a stable hash code to a lock stripe without retaining the key in [SmartKeyRWLocker].
  * Different keys can share a stripe. Use the same bound for all accesses through one locker.
@@ -23,14 +27,21 @@ fun Any?.lockerStripe(maxExcluding: Int = 256): Int {
  * @param action Performs the batch without reacquiring this locker.
  * @return The result of [action]. The lock is also released on failure or cancellation.
  */
+@OptIn(ExperimentalContracts::class)
 suspend inline fun <R> SmartKeyRWLocker<Int>.withBatchWrite(
     keys: Collection<*>,
     action: () -> R
-): R = if (keys.size == 1) {
-    withWriteLock(
-        key = keys.first().lockerStripe(),
-        action = action
-    )
-} else {
-    withWriteLock(action = action)
+): R {
+    contract {
+        callsInPlace(action, InvocationKind.EXACTLY_ONCE)
+    }
+
+    return if (keys.size == 1) {
+        withWriteLock(
+            key = keys.first().lockerStripe(),
+            action = action
+        )
+    } else {
+        withWriteLock(action = action)
+    }
 }

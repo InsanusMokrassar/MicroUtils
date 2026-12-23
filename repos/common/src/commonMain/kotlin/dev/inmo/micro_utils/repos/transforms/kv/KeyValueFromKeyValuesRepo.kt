@@ -15,11 +15,13 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 
 /**
- * Treats each list in [original] as one value. Assignments replace complete lists and
- * deletions clear the corresponding keys. Change notifications rebuild the current list
- * from individual element events. Value pages and scans hold a global
- * read permit across the separate delegate calls. Changes made directly through the
- * underlying repository bypass this coordination.
+ * Treats each list in [original] as one value. Assignments replace complete lists.
+ * Passing an empty list to [set] deletes the corresponding key. Subsequent calls to
+ * [get] return `null` and [contains] returns `false` for that key.
+ *
+ * Change notifications rebuild the current list from individual element events.
+ * Value pages and scans hold a global read permit across the separate delegate calls.
+ * Changes made directly through the underlying repository bypass this coordination.
  *
  * @param original Repository that owns the lists and publishes changes to them.
  */

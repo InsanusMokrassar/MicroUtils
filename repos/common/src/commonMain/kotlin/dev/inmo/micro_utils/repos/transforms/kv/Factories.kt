@@ -19,8 +19,8 @@ import kotlin.jvm.JvmName
 fun <K, V> ReadKeyValuesRepo<K, V>.asReadKeyValueRepo() = ReadKeyValueFromKeyValuesRepo(this)
 
 /**
- * Wraps this [KeyValuesRepo] as a [KeyValueFromKeyValuesRepo],
- * exposing a full read-write key-value interface where each key maps to a [List] of values.
+ * Exposes this [KeyValuesRepo] as a read-write repository of lists.
+ * Assigning an empty list through the adapter deletes the key, so reading it returns `null`.
  *
  * @param K The type of keys
  * @param V The type of individual values

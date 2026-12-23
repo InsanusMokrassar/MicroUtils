@@ -7,6 +7,9 @@ import dev.inmo.micro_utils.coroutines.withBatchWrite
 import dev.inmo.micro_utils.coroutines.withWriteLock
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.KeyValuesRepo
+import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.InvocationKind
+import kotlin.contracts.contract
 
 /**
  * Orders source mutations and their cache updates without holding a reader's lock while the
@@ -57,11 +60,17 @@ internal class CacheWrites(private val cacheLock: SmartRWLocker) {
      * @param source Mutation that may publish any number of unbuffered events.
      * @param cache Cache work performed after the source returns successfully.
      */
+    @OptIn(ExperimentalContracts::class)
     suspend inline fun update(
         keys: Collection<*> = emptyList<Any?>(),
         source: () -> Unit,
         cache: () -> Unit
     ) {
+        contract {
+            callsInPlace(source, InvocationKind.EXACTLY_ONCE)
+            callsInPlace(cache, InvocationKind.EXACTLY_ONCE)
+        }
+
         writers.withBatchWrite(keys = keys) {
             cacheLock.waitWriteUnlock()
             source()
