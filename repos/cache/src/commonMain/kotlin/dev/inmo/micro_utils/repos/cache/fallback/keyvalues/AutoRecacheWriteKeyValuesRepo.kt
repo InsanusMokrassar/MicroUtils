@@ -29,24 +29,6 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject>(
     protected val kvCache: KeyValueRepo<Id, List<RegisteredObject>>,
     observeChanges: Boolean = true,
 ) : WriteKeyValuesRepo<Id, RegisteredObject>, FallbackCacheRepo {
-    /**
-     * Subscribe to source changes when [originalRepo] also implements [KeyValuesRepo].
-     *
-     * @param originalRepo Handles mutations and publishes list changes.
-     * @param scope Owns any change subscriptions and their refresh worker.
-     * @param kvCache Storage for fallback lists, in memory by default.
-     */
-    constructor(
-        originalRepo: WriteKeyValuesRepo<Id, RegisteredObject>,
-        scope: CoroutineScope,
-        kvCache: KeyValueRepo<Id, List<RegisteredObject>> = MapKeyValueRepo(),
-    ) : this(
-        originalRepo = originalRepo,
-        scope = scope,
-        kvCache = kvCache,
-        observeChanges = true,
-    )
-
     /** Removed key-value occurrences reported by the source. */
     override val onValueRemoved: Flow<Pair<Id, RegisteredObject>>
         get() = originalRepo.onValueRemoved
