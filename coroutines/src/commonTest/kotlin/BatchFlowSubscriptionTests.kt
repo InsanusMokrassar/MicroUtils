@@ -1,27 +1,60 @@
 import dev.inmo.kslog.common.KSLog
+import dev.inmo.micro_utils.coroutines.batchedNotifications
 import dev.inmo.micro_utils.coroutines.subscribeBatches
 import dev.inmo.micro_utils.coroutines.subscribeBatchesLogging
 import dev.inmo.micro_utils.coroutines.subscribeBatchesLoggingDropExceptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.job
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /** Check batch boundaries, subscription lifetime and handler failures on a single test dispatcher. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class BatchFlowSubscriptionTests {
+    /** Finite sources drain all pending events in their own order, including equal occurrences. */
+    @Test
+    fun batchedNotificationsDrainEachSource() = runTest {
+        val first = listOf(
+            1,
+            1,
+            3,
+        )
+        val second = listOf(
+            2,
+            4,
+            2,
+        )
+        val events = batchedNotifications(
+            first.asFlow(),
+            second.asFlow(),
+        ).toList()
+
+        assertEquals(
+            expected = first to second,
+            actual = events.partition {
+                it % 2 == 1
+            },
+        )
+    }
+
     /** Collect messages and their causes without replacing the global logger. */
     private fun MutableList<String>.logger() = KSLog { _, _, message, cause ->
         add(element = "$message ${cause?.message}")
@@ -113,6 +146,93 @@ class BatchFlowSubscriptionTests {
         assertEquals(
             expected = total,
             actual = consumed,
+        )
+    }
+
+    /** Source cancellation interrupts a busy handler and leaves other subscriptions usable. */
+    @Test
+    fun sourceCancellationStopsOnlyItsSubscription() = runTest {
+        val siblingSource = MutableSharedFlow<Int>()
+        val siblingValues = mutableListOf<Int>()
+        val sibling = siblingSource.subscribeBatches(scope = backgroundScope) {
+            siblingValues.addAll(elements = it)
+        }
+
+        val started = CompletableDeferred<Unit>()
+        val cancellation = CancellationException("source cancelled")
+        val batches = mutableListOf<List<Int>>()
+        val job = flow {
+            emit(value = 1)
+            started.await()
+            emit(value = 2)
+            throw cancellation
+        }.subscribeBatches(scope = backgroundScope) {
+            batches.add(element = it)
+            started.complete(value = Unit)
+            awaitCancellation()
+        }
+        var cause: Throwable? = null
+        job.invokeOnCompletion {
+            cause = it
+        }
+
+        runCurrent()
+        assertTrue(actual = job.isCompleted)
+        assertTrue(actual = job.isCancelled)
+        assertSame(
+            expected = cancellation,
+            actual = cause,
+        )
+        assertEquals(
+            expected = listOf(element = listOf(element = 1)),
+            actual = batches,
+        )
+
+        siblingSource.emit(value = 3)
+        runCurrent()
+        assertEquals(
+            expected = listOf(element = 3),
+            actual = siblingValues,
+        )
+        sibling.cancelAndJoin()
+    }
+
+    /** Cancelling the collector job before returning normally still discards its queued batch. */
+    @Test
+    fun collectorJobCancellationDiscardsPendingBatch() = runTest {
+        val batches = mutableListOf<List<Int>>()
+        val job = flow {
+            emit(value = 1)
+            currentCoroutineContext().job.cancel()
+        }.subscribeBatches(scope = this) {
+            batches.add(element = it)
+        }
+
+        runCurrent()
+        assertTrue(actual = job.isCompleted)
+        assertTrue(actual = job.isCancelled)
+        assertTrue(actual = batches.isEmpty())
+    }
+
+    /** A failing source interrupts the handler and propagates the failure to the parent. */
+    @Test
+    fun propagatesSourceFailure() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val failure = assertFailsWith<IllegalStateException> {
+            coroutineScope {
+                flow {
+                    emit(value = 1)
+                    started.await()
+                    error(message = "source failed")
+                }.subscribeBatches(scope = this) {
+                    started.complete(value = Unit)
+                    awaitCancellation()
+                }
+            }
+        }
+        assertEquals(
+            expected = "source failed",
+            actual = failure.message,
         )
     }
 

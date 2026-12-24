@@ -15,6 +15,7 @@ import dev.inmo.micro_utils.repos.cache.util.actualizeAll
 import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
 import dev.inmo.micro_utils.repos.cache.util.refreshCacheKeys
 import dev.inmo.micro_utils.repos.cache.util.removeCachedValues
+import dev.inmo.micro_utils.repos.cache.util.withBatchedNotifications
 import dev.inmo.micro_utils.repos.transforms.kvs.asKeyValuesRepo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -202,9 +203,9 @@ fun <Key, Value> ReadKeyValuesRepo<Key, Value>.cached(
  * With a [KeyValuesRepo] source, subscriptions start immediately and refresh changed
  * lists by key. A write can finish before the asynchronous refresh reaches the cache.
  *
- * With a write-only source, the wrapper skips subscriptions and applies each operation to
- * the source and then to the cache under one write lock. Changes made directly to the
- * source remain invisible to the cache.
+ * With a write-only source, the wrapper updates the source and then the cache under one
+ * write lock. Each external collector buffers pending events without a size limit so it can
+ * read the cache during a batch. Direct source writes remain invisible to the cache.
  *
  * @param parentRepo Executes writes and supplies the change streams exposed by this wrapper.
  * @param kvCache Stores lists in source order, including repeated values.
@@ -218,7 +219,7 @@ open class FullWriteKeyValuesCacheRepo<Key,Value>(
     protected val kvCache: KeyValueRepo<Key, List<Value>>,
     scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
     protected val locker: SmartRWLocker = SmartRWLocker(),
-) : WriteKeyValuesRepo<Key, Value> by parentRepo, FullCacheRepo {
+) : WriteKeyValuesRepo<Key, Value> by parentRepo.withBatchedNotifications(), FullCacheRepo {
     /** The source's runtime type determines whether change handlers can read back complete lists. */
     private val writer = parentRepo
     /** Reuse one list adapter when mirroring mutations from a write-only source. */

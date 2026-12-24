@@ -13,11 +13,15 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.io.File
+import java.sql.SQLException
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 /** Check the public SQLite-backed classes as well as the custom table used by the shared suite. */
 class ExposedRepositoryRegressionTests {
@@ -239,6 +243,78 @@ class ExposedRepositoryRegressionTests {
         assertFalse(actual = repo.contains(id = id))
     }
 
+    /** SQLite triggers may skip individual rows or abort the whole batch. Only committed deletions count. */
+    @Test
+    fun deletionEventsExcludeSkippedAndRolledBackRows() = runTest {
+        val repo = ExposedCRUDRepoTests.Repo(database = db)
+        val (first, second, third, fourth) = repo.create(
+            values = listOf(
+                CommonCRUDRepoTests.New(data = "first"),
+                CommonCRUDRepoTests.New(data = "second"),
+                CommonCRUDRepoTests.New(data = "third"),
+                CommonCRUDRepoTests.New(data = "fourth"),
+            ),
+        ).map {
+            it.id
+        }
+        transaction(db = db) {
+            exec(
+                stmt = "CREATE TRIGGER skip_first BEFORE DELETE ON ${repo.tableName} " +
+                    "WHEN OLD.data = 'first' BEGIN SELECT RAISE(IGNORE); END",
+            )
+        }
+        val deleted = mutableListOf<String>()
+        backgroundScope.launch(context = Dispatchers.Unconfined) {
+            repo.deletedObjectsIdsFlow.toList(destination = deleted)
+        }
+
+        repo.deleteById(
+            ids = listOf(
+                third,
+                first,
+                second,
+                third,
+                "missing",
+            ),
+        )
+        repo.deleteById(ids = listOf(element = first))
+        val expected = listOf(
+            third,
+            second,
+        )
+        assertEquals(
+            expected = expected,
+            actual = deleted,
+        )
+
+        transaction(db = db) {
+            exec(stmt = "DROP TRIGGER skip_first")
+            exec(
+                stmt = "CREATE TRIGGER abort_fourth BEFORE DELETE ON ${repo.tableName} " +
+                    "WHEN OLD.data = 'fourth' BEGIN SELECT RAISE(ABORT, 'stop'); END",
+            )
+        }
+        assertFailsWith<SQLException> {
+            repo.deleteById(
+                ids = listOf(
+                    first,
+                    fourth,
+                ),
+            )
+        }
+        assertEquals(
+            expected = expected,
+            actual = deleted,
+        )
+        assertEquals(
+            expected = setOf(
+                first,
+                fourth,
+            ),
+            actual = repo.getAll().keys,
+        )
+    }
+
     /** R42. The public repository stores one row per value occurrence and drops the last empty key. */
     @Test
     fun R42PublicAddStoresEveryOccurrence() = runTest {
@@ -305,6 +381,172 @@ class ExposedRepositoryRegressionTests {
                 actual = removed
             )
         }
+    }
+
+    /** Direct SQL writes must invalidate the adapted key once, only when its final row disappears. */
+    @Test
+    fun removingLastValuesClearsKeysInBothSqlRepositories() = runTest {
+        for (repo in listOf(
+            publicRepo(),
+            ExposedKeyValuesRepoTests.Repo(database = db),
+        )) {
+            val adapter = repo.asKeyValueRepo()
+            repo.add(
+                toAdd = mapOf(
+                    "a" to listOf(
+                        "x",
+                        "x",
+                    ),
+                    "b" to listOf(
+                        "x",
+                        "y",
+                    ),
+                ),
+            )
+            val cleared = mutableListOf<String>()
+            val removed = mutableListOf<String>()
+            backgroundScope.launch(context = Dispatchers.Unconfined) {
+                repo.onDataCleared.toList(destination = cleared)
+            }
+            backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                adapter.onValueRemoved.toList(destination = removed)
+            }
+
+            repo.removeWithValue(v = "x")
+            assertEquals(
+                expected = listOf(element = "a"),
+                actual = cleared,
+            )
+            assertEquals(
+                expected = listOf(element = "y"),
+                actual = adapter.get(k = "b"),
+            )
+            assertNull(actual = adapter.get(k = "a"))
+
+            val last = listOf(element = "y")
+            repo.remove(
+                toRemove = mapOf(
+                    "b" to last,
+                    "missing" to last,
+                ),
+            )
+            repo.remove(toRemove = mapOf(pair = "b" to last))
+            testScheduler.runCurrent()
+            assertEquals(
+                expected = listOf(
+                    "a",
+                    "b",
+                ),
+                actual = cleared,
+            )
+            assertEquals(
+                expected = cleared,
+                actual = removed,
+            )
+            assertFalse(actual = adapter.contains(key = "b"))
+        }
+    }
+
+    /** The default SQL predicate combines keys with OR, which has a limited depth on SQLite. */
+    @Test
+    fun removingValuesAcrossManyKeysKeepsSurvivingLists() = runTest {
+        val repo = ExposedKeyValuesRepoTests.Repo(database = db)
+        val values = (0..1100).associate {
+            it.toString() to listOf(element = "drop")
+        }
+        val survivors = (0..1100 step 101).associate {
+            it.toString() to listOf(element = "keep")
+        }
+        repo.add(toAdd = values)
+        repo.add(toAdd = survivors)
+        val cleared = mutableListOf<String>()
+        backgroundScope.launch(context = Dispatchers.Unconfined) {
+            repo.onDataCleared.toList(destination = cleared)
+        }
+
+        repo.remove(toRemove = values)
+        assertEquals(
+            expected = (values.keys - survivors.keys).toList(),
+            actual = cleared,
+        )
+        assertEquals(
+            expected = survivors,
+            actual = repo.getAll(),
+        )
+    }
+
+    /** A transactional replacement preserves keys with new rows and rows retained by a trigger. */
+    @Test
+    fun emptyReplacementClearsOnlyPreviouslyPresentKeys() = runTest {
+        val repo = ExposedKeyValuesRepoTests.Repo(database = db)
+        val adapter = repo.asKeyValueRepo()
+        repo.add(
+            toAdd = mapOf(
+                "a" to listOf(
+                    "x",
+                    "x",
+                ),
+                "b" to listOf(element = "y"),
+                "kept" to listOf(element = "kept"),
+            ),
+        )
+        transaction(db = db) {
+            exec(
+                stmt = "CREATE TRIGGER keep_row BEFORE DELETE ON ${repo.tableName} " +
+                    "WHEN OLD.data = 'kept' BEGIN SELECT RAISE(IGNORE); END",
+            )
+        }
+        val removed = mutableListOf<Pair<String, String>>()
+        val cleared = mutableListOf<String>()
+        backgroundScope.launch(context = Dispatchers.Unconfined) {
+            repo.onValueRemoved.toList(destination = removed)
+        }
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            adapter.onValueRemoved.toList(destination = cleared)
+        }
+
+        adapter.set(
+            toSet = mapOf(
+                "a" to emptyList(),
+                "b" to listOf(element = "z"),
+                "kept" to emptyList(),
+                "missing" to emptyList(),
+            ),
+        )
+        testScheduler.runCurrent()
+
+        assertEquals(
+            expected = listOf(
+                "a" to "x",
+                "a" to "x",
+                "b" to "y",
+            ),
+            actual = removed,
+        )
+        assertEquals(
+            expected = listOf(element = "a"),
+            actual = cleared,
+        )
+        assertNull(actual = adapter.get(k = "a"))
+        assertEquals(
+            expected = listOf(element = "kept"),
+            actual = adapter.get(k = "kept"),
+        )
+        assertEquals(
+            expected = listOf(element = "z"),
+            actual = adapter.get(k = "b"),
+        )
+
+        adapter.set(toSet = mapOf(pair = "b" to emptyList()))
+        testScheduler.runCurrent()
+        assertEquals(
+            expected = listOf(
+                "a",
+                "b",
+            ),
+            actual = cleared,
+        )
+        assertNull(actual = adapter.get(k = "b"))
     }
 
     /** R42. Shrinking two equal rows to one removes exactly one occurrence from the previous list. */

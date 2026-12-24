@@ -13,6 +13,7 @@ import dev.inmo.micro_utils.repos.cache.fallback.keyvalue.AutoRecacheWriteKeyVal
 import dev.inmo.micro_utils.repos.cache.full.FullWriteKeyValueCacheRepo
 import dev.inmo.micro_utils.repos.cache.full.direct.DirectFullCRUDCacheRepo
 import dev.inmo.micro_utils.repos.cache.full.direct.DirectFullKeyValueCacheRepo
+import dev.inmo.micro_utils.repos.transforms.kvs.asKeyValuesRepo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -26,6 +27,35 @@ import kotlin.test.assertFalse
 /** Compare source and raw cache after delayed notifications, before reads can repair the cache. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class CacheNotificationTests {
+    /** A list replacement must reach storage intact even before a cached prefix has been refreshed. */
+    @Test
+    fun listReplacementOverCachedValuesDoesNotAppendThePreviousList() = runTest {
+        val source = MapKeyValueRepo<Int, List<Int>>(
+            map = mutableMapOf(1 to listOf(element = 1)),
+        )
+        val lists = KeyValueCacheRepo(
+            kvRepo = source,
+            kvCache = SimpleKVCache(cachedValuesCount = 2),
+            scope = backgroundScope,
+        ).asKeyValuesRepo()
+        assertEquals(
+            expected = listOf(element = 1),
+            actual = lists.getAll(k = 1),
+        )
+
+        val replacement = mapOf(pair = 1 to (1..3).toList())
+        lists.set(toSet = replacement)
+        assertEquals(
+            expected = replacement,
+            actual = source.getAll(),
+        )
+        runCurrent()
+        assertEquals(
+            expected = replacement,
+            actual = lists.getAll(),
+        )
+    }
+
     /** An older removal cannot undo a later append of the same value to a cached list. */
     @Test
     fun boundedListsReloadOnlyCachedKeys() = runTest {

@@ -1,9 +1,11 @@
 package dev.inmo.micro_utils.repos.cache.util
 
 import dev.inmo.micro_utils.coroutines.SmartRWLocker
+import dev.inmo.micro_utils.coroutines.batchedNotifications
 import dev.inmo.micro_utils.coroutines.withWriteLock
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.KeyValuesRepo
+import dev.inmo.micro_utils.repos.WriteKeyValuesRepo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.map
@@ -11,6 +13,27 @@ import kotlinx.coroutines.flow.map
 /** Warning shared by the separate read and write KVs cache APIs. */
 internal const val PARTIAL_KVS_CACHE_WARNING =
     "The repository has unresolvable data invalidation issues and will become private soon."
+
+/**
+ * A write-only delegate publishes while the wrapper holds the shared cache lock. Keep draining
+ * each flow so a subscriber can wait for that lock without blocking the writer. Readable sources
+ * already publish outside the lock and retain their original flows.
+ */
+internal fun <Key, Value> WriteKeyValuesRepo<Key, Value>.withBatchedNotifications(): WriteKeyValuesRepo<Key, Value> {
+    if (this is KeyValuesRepo<Key, Value>) return this
+
+    val source = this
+    return object : WriteKeyValuesRepo<Key, Value> by source {
+        /** Preserve every added occurrence, including duplicates. */
+        override val onNewValue = batchedNotifications(source.onNewValue)
+
+        /** Preserve every removed occurrence in source order. */
+        override val onValueRemoved = batchedNotifications(source.onValueRemoved)
+
+        /** Accept all cleared keys while the subscriber waits for the mirrored write. */
+        override val onDataCleared = batchedNotifications(source.onDataCleared)
+    }
+}
 
 /**
  * Refresh ordered lists in one batch under the caller's lock. Empty lists evict their keys.

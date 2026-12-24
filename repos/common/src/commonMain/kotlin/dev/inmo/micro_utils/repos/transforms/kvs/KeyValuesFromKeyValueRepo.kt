@@ -1,6 +1,7 @@
 package dev.inmo.micro_utils.repos.transforms.kvs
 
 import dev.inmo.micro_utils.coroutines.SmartKeyRWLocker
+import dev.inmo.micro_utils.coroutines.batchedNotifications
 import dev.inmo.micro_utils.coroutines.lockerStripe
 import dev.inmo.micro_utils.coroutines.withBatchWrite
 import dev.inmo.micro_utils.coroutines.withWriteLock
@@ -12,8 +13,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
 /**
- * Updates each list by reading its iterable from [original], building a new list and
- * writing back the converted collection. Mutations through this adapter lock one stripe
+ * Replaces lists in full. Additions and removals read the stored iterable from [original]
+ * and write back the changed collection. Mutations through this adapter lock one stripe
  * or the whole adapter for a scan or batch. Reads and direct calls to [original] rely
  * on the underlying store and can observe intermediate steps of a replacement.
  * Conversion callbacks must not reenter a write on the same adapter.
@@ -30,16 +31,20 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
     /** Coordinates read-modify-write operations independently of the original repository's lock. */
     private val writes = SmartKeyRWLocker<Int>()
 
-    /** Publishes newly stored elements to current collectors without replay. */
+    /** Publishes stored elements from additions and replacements without replay. */
     private val _onNewValue = MutableSharedFlow<Pair<Key, Value>>(extraBufferCapacity = Int.MAX_VALUE)
     /** Publishes individual removals from this adapter without replay. */
     private val _onValueRemoved = MutableSharedFlow<Pair<Key, Value>>(extraBufferCapacity = Int.MAX_VALUE)
-    /** Reports the appended elements detected by this adapter after conversion and storage. */
+    /** Reports each element appended or assigned through this adapter after conversion and storage. */
     override val onNewValue: Flow<Pair<Key, Value>> = _onNewValue.asSharedFlow()
     /** Reports matching occurrences found by [remove], including removals requested by [removeWithValue]. */
     override val onValueRemoved: Flow<Pair<Key, Value>> = _onValueRemoved.asSharedFlow()
-    /** Forwards key deletions from [original], including those performed outside this adapter. */
-    override val onDataCleared: Flow<Key> = original.onValueRemoved
+    /**
+     * Forward every deletion from [original], including external ones. Drain the source while
+     * a collector waits to write through this adapter. Each collector buffers pending events
+     * without a size limit until it catches up or is cancelled.
+     */
+    override val onDataCleared: Flow<Key> = batchedNotifications(original.onValueRemoved)
 
     /**
      * Collects matching keys before deleting any entries so that pagination stays stable.
@@ -125,18 +130,45 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
         }
     }
 
-    /** Keeps comparison, clearing and appending in one write section without nested locks. */
+    /**
+     * Snapshots [toSet] and converts every nonempty list before changing storage. Writes
+     * complete lists without reading old values, then deletes keys with empty replacements.
+     * Both calls share a write lock. A failed deletion leaves completed assignments intact.
+     * After unlocking, reports each assigned occurrence through [onNewValue] in stored order.
+     */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
-        writes.withBatchWrite(keys = toSet.keys) {
-            val changed = toSet.filter { (key, values) ->
-                if (values.isEmpty()) contains(k = key) else getAll(k = key) != values
+        if (toSet.isEmpty()) return
+
+        var assigned = emptyMap<Key, ValuesIterable>()
+        try {
+            writes.withBatchWrite(keys = toSet.keys) {
+                val snapshots = toSet.mapValues {
+                    it.value.toList()
+                }
+                val replacements = mutableMapOf<Key, ValuesIterable>()
+                val removals = mutableListOf<Key>()
+                snapshots.forEach { (key, values) ->
+                    if (values.isEmpty()) {
+                        removals.add(element = key)
+                    } else {
+                        replacements[key] = listToValuesIterable(values)
+                    }
+                }
+
+                if (replacements.isNotEmpty()) {
+                    original.set(toSet = replacements)
+                    assigned = replacements
+                }
+                if (removals.isNotEmpty()) {
+                    original.unset(toUnset = removals)
+                }
             }
-            changed.keys.forEach {
-                original.unset(toUnset = listOf(element = it))
+        } finally {
+            assigned.forEach { (key, values) ->
+                values.forEach { value ->
+                    _onNewValue.emit(value = key to value)
+                }
             }
-            addLocked(toAdd = changed)
-        }.forEach {
-            _onNewValue.emit(value = it)
         }
     }
 

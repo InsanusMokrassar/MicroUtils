@@ -36,7 +36,7 @@ abstract class AbstractExposedWriteCRUDRepo<ObjectType, IdType, InputValueType>(
     protected open val _newObjectsFlow = MutableSharedFlow<ObjectType>(replyCacheInFlows, flowsChannelsSize, onBufferOverflowBehaviour)
     /** Receives the final results of single and batch updates. */
     protected open val _updatedObjectsFlow = MutableSharedFlow<ObjectType>(replyCacheInFlows, flowsChannelsSize, onBufferOverflowBehaviour)
-    /** Receives the requested IDs that existed at deletion time. */
+    /** Receives requested IDs that disappeared during the delete transaction. */
     protected open val _deletedObjectsIdsFlow = MutableSharedFlow<IdType>(replyCacheInFlows, flowsChannelsSize, onBufferOverflowBehaviour)
 
     /** Shares the objects returned by [create] with the configured replay and buffering. */
@@ -189,27 +189,34 @@ abstract class AbstractExposedWriteCRUDRepo<ObjectType, IdType, InputValueType>(
     /** Receives the original ID list before existence checks and deletion, including duplicates. */
     protected open suspend fun onBeforeDelete(ids: List<IdType>) {}
     /**
-     * Selects the existing IDs and deletes their rows in one transaction. Reports each matched ID once
-     * in request order, skipping absent IDs.
+     * Checks membership before and after the batch delete in one transaction. Reports each ID that
+     * disappeared once in request order, skipping missing rows and rows preserved by triggers.
      */
     override suspend fun deleteById(ids: List<IdType>) {
-        onBeforeDelete(ids)
+        onBeforeDelete(ids = ids)
+        if (ids.isEmpty()) return
+
+        val requested = ids.distinct()
         transaction(db = database) {
             val existing = selectAll().where {
-                selectByIds(ids)
+                selectByIds(requested)
             }.mapTo(destination = mutableSetOf()) {
                 it.asId
             }
-            if (existing.isNotEmpty()) {
-                deleteWhere {
-                    selectByIds(existing.toList())
-                }
+            if (existing.isEmpty()) return@transaction emptyList()
+
+            val matched = selectByIds(existing.toList())
+            deleteWhere {
+                matched
             }
-            ids.distinct().filter {
+            selectAll().where(predicate = matched).forEach {
+                existing.remove(element = it.asId)
+            }
+            requested.filter {
                 it in existing
             }
         }.forEach {
-            _deletedObjectsIdsFlow.emit(it)
+            _deletedObjectsIdsFlow.emit(value = it)
         }
     }
 }

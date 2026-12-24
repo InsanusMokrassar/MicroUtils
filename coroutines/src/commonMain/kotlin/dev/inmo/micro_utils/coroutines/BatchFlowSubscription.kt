@@ -3,12 +3,17 @@
 package dev.inmo.micro_utils.coroutines
 
 import dev.inmo.kslog.common.KSLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -21,23 +26,23 @@ import kotlinx.coroutines.yield
  *
  * @param scope Owns the collector and the consumer.
  * @param block Receives a separate list that the collector will never modify again.
- * @return A job that drains the last batch on normal completion. Cancellation stops both
- * coroutines and discards pending data. An unhandled failure ends the subscription.
+ * @return A job that drains the last batch on normal completion. Cancelling the source or
+ * this job cancels the active [block] and discards pending data without cancelling [scope].
+ * An unhandled failure ends the subscription.
  */
 inline fun <T> Flow<T>.subscribeBatches(
     scope: CoroutineScope,
     noinline block: suspend (List<T>) -> Unit,
 ) = scope.launch(start = CoroutineStart.UNDISPATCHED) {
     ensureActive()
+    val subscription = coroutineContext.job
     val mutex = Mutex()
     var pending = mutableListOf<T>()
     val ready = Channel<Unit>(capacity = Channel.CONFLATED)
 
     launch(start = CoroutineStart.UNDISPATCHED) {
         var received = 0
-        this@subscribeBatches.onCompletion {
-            ready.close(cause = it)
-        }.collect { value ->
+        this@subscribeBatches.collect { value ->
             mutex.withLock {
                 pending.add(element = value)
                 if (pending.size == 1) {
@@ -51,6 +56,11 @@ inline fun <T> Flow<T>.subscribeBatches(
                 yield()
             }
         }
+    }.invokeOnCompletion { cause ->
+        if (cause is CancellationException) {
+            subscription.cancel(cause = cause)
+        }
+        ready.close(cause = cause)
     }
 
     // Attach immediately, but let the scope dispatch handlers even for synchronous emissions.

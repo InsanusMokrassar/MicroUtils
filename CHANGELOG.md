@@ -33,6 +33,8 @@
     * Apply batch CRUD updates in order. Return only the final object per updated ID and emit each result once via `updatedObjectsFlow`.
     * Fix reverse pagination in repository adapters, including partially filled last pages.
     * Count individual values in `ReadKeyValuesFromKeyValueRepo` and report only actual additions and removals in `KeyValuesFromKeyValueRepo`.
+    * Convert replacement lists before writing them in `KeyValuesFromKeyValueRepo.set` so a stale cache cannot prepend the previous values.
+    * Allow `onDataCleared` collectors to write through the same `asKeyValuesRepo()` adapter during a batch clear.
     * Match lists by order and multiplicity and return `null` for missing keys in `ReadKeyValueFromKeyValuesRepo`.
   * `InMemory`:
     * Prevent `MapCRUDRepo` from blocking when reading pages with a single read permit.
@@ -44,8 +46,9 @@
     * Keep watching successive file changes and close the watcher on cancellation.
   * `Exposed`:
     * Preserve duplicate rows in `KeyValuesRepo` and report each removed occurrence, including when replacing a list.
+    * Emit `onDataCleared` when removing the last occurrence of a key, including empty replacements in `AbstractExposedKeyValuesRepo`.
     * Reverse values within each key in `get` and `getAll`.
-    * Emit each deleted CRUD ID once and skip missing IDs.
+    * Emit each deleted CRUD ID once and skip missing IDs and rows retained by database triggers.
   * `Android`:
     * Track SQLite table versions by database and table name when `StandardSQLHelper` or the SQL version factories use `SharedPreferences`.
     * Migrate each legacy table-only key to the first database that already contains the table. Leave the key untouched when opening an empty database.
@@ -70,6 +73,7 @@
     * Retry `Full` snapshot loads when cache entries change during a source read.
     * Deprecate the separate read-only and write-only variants of these caches and their `cached`, `caching` and `directlyCached` overloads.
     * Track writes through write-only wrappers. Direct writes to a write-only source can still leave stale entries.
+    * Allow collectors of write-only `FullWriteKeyValuesCacheRepo` and `DirectFullWriteKeyValuesCacheRepo` notifications to read the shared cache during batch writes.
   * `Ktor`:
     * Encode string query parameters once and distinguish an explicit `null` value filter from an omitted filter.
     * Require a reified `IdType` in `KtorReadCRUDRepoClient` factories to deserialize ID pages and maps correctly.
@@ -81,6 +85,9 @@
     * Test external cache updates during startup, slow snapshot loads and unbuffered batch writes.
     * Add an opt-in test for writes that bypass write-only cache wrappers.
     * Increase `creatingWorksProperly` test timeouts from 120 to 240 seconds.
+* `Coroutines`:
+  * Add `batchedNotifications` to collect flows immediately and deliver each pending event in source order.
+  * Cancel the active `subscribeBatches` handler and discard pending events when the source is cancelled.
 * `Pagination`:
   * Revisit the current page in `doAllWithCurrentPaging` to avoid skipping entries during bulk deletion.
 * `Ktor`:

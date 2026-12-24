@@ -1,6 +1,7 @@
 package full
 
 import dev.inmo.micro_utils.pagination.FirstPagePagination
+import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.KeyValuesRepo
 import dev.inmo.micro_utils.repos.MapKeyValueRepo
 import dev.inmo.micro_utils.repos.MapKeyValuesRepo
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -65,6 +67,117 @@ class RepositoryAdapterTests {
                 actual = repo.getAll(k = "a")
             )
         }
+    }
+
+    /** A stale lookup can neither supply a prefix for a replacement nor hide a changed list. */
+    @Test
+    fun replaceListsWithStaleReads() = runTest {
+        val previous = listOf(element = 1)
+        val source = MapKeyValueRepo<String, List<Int>>()
+        source.set(
+            "a" to previous,
+            "b" to listOf(element = 2)
+        )
+        var stale = true
+        val repo = object : KeyValueRepo<String, List<Int>> by source {
+            /** Simulates seeing the last cached list even after the backing key is cleared. */
+            override suspend fun get(k: String): List<Int>? = if (stale) previous else source.get(k = k)
+        }.asKeyValuesRepo()
+        val expected = mapOf(
+            "a" to previous + 3,
+            "b" to previous
+        )
+
+        repo.set(toSet = expected)
+        stale = false
+
+        assertEquals(
+            expected = expected,
+            actual = source.getAll()
+        )
+        assertEquals(
+            expected = expected,
+            actual = repo.getAll()
+        )
+    }
+
+    /** Failure to convert the second list leaves both assignments and pending deletions untouched. */
+    @Test
+    fun convertAllReplacementsBeforeWriting() = runTest {
+        val initial = mapOf(
+            "a" to listOf(element = 1),
+            "b" to listOf(element = 2),
+            "c" to listOf(element = 3)
+        )
+        val source = MapKeyValueRepo(map = initial.toMutableMap())
+        val repo = source.asKeyValuesRepo { values ->
+            check(value = values.single() != 5)
+            values
+        }
+
+        assertFailsWith<IllegalStateException> {
+            repo.set(
+                "a" to listOf(element = 4),
+                "b" to listOf(element = 5),
+                "c" to emptyList()
+            )
+        }
+        assertEquals(
+            expected = initial,
+            actual = source.getAll()
+        )
+    }
+
+    /** Report the completed assignment in order, including duplicates, even if deletion fails. */
+    @Test
+    fun reportReplacementsWhenDeletionFails() = runTest {
+        val source = MapKeyValueRepo<String, List<Int>>()
+        val previous = listOf(element = 1)
+        source.set(
+            "a" to previous,
+            "b" to previous
+        )
+        val repo = object : KeyValueRepo<String, List<Int>> by source {
+            /** Rejects the deletion part of a mixed batch. */
+            override suspend fun unset(toUnset: List<String>) {
+                error(message = "Deletion failed")
+            }
+        }.asKeyValuesRepo()
+        val added = mutableListOf<Pair<String, Int>>()
+        val listener = launch(
+            context = Dispatchers.Unconfined,
+            start = CoroutineStart.UNDISPATCHED
+        ) {
+            repo.onNewValue.toList(destination = added)
+        }
+        val replacement = listOf(
+            2,
+            1,
+            2
+        )
+
+        assertFailsWith<IllegalStateException> {
+            repo.set(
+                "a" to replacement,
+                "b" to emptyList()
+            )
+        }
+        listener.cancelAndJoin()
+
+        assertEquals(
+            expected = replacement,
+            actual = source.get(k = "a")
+        )
+        assertEquals(
+            expected = previous,
+            actual = source.get(k = "b")
+        )
+        assertEquals(
+            expected = replacement.map {
+                "a" to it
+            },
+            actual = added
+        )
     }
 
     /** R03. List equality includes order and multiplicity in both lookup and deletion. */

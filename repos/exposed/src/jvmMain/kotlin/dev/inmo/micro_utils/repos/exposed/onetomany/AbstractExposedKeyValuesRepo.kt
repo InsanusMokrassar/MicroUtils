@@ -4,7 +4,6 @@ import dev.inmo.micro_utils.pagination.utils.doAllWithCurrentPaging
 import dev.inmo.micro_utils.repos.KeyValuesRepo
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
-import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.batchInsert
@@ -44,7 +43,7 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
         get() = _onValueRemoved.asSharedFlow()
     /** Receives a key when its whole list is cleared. */
     protected val _onDataCleared: MutableSharedFlow<Key> = MutableSharedFlow(extraBufferCapacity = flowsExtraBufferCapacity, onBufferOverflow = flowsBufferOverflow)
-    /** Reports whole-key clears. Replacements use [onValueRemoved] and [onNewValue] instead. */
+    /** Reports explicit clears and keys left without rows by a removal or replacement. */
     override val onDataCleared: Flow<Key>
         get() = _onDataCleared.asSharedFlow()
 
@@ -74,8 +73,8 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
 
     /**
      * Reads and deletes the old rows for [toSet], then inserts all replacement rows in the same transaction.
-     * An empty list removes the key. Afterward, compares pair counts to emit only excess old occurrences
-     * through [onValueRemoved], followed by every inserted occurrence through [onNewValue].
+     * Reports excess old occurrences through [onValueRemoved], keys left empty through [onDataCleared]
+     * and every inserted occurrence through [onNewValue]. A nonempty replacement keeps the key.
      */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         if (toSet.isEmpty()) return
@@ -85,53 +84,55 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
             }
         }
 
-        val (oldObjects, insertedResults) = transaction(database) {
-            val oldObjects = selectAll().where { selectByIds(toSet.keys.toList()) }.map { it.asKey to it.asObject }
+        val (removed, insertedResults, cleared) = transaction(db = database) {
+            val matched = selectByIds(toSet.keys.toList())
+            val oldObjects = selectAll().where(predicate = matched).map {
+                it.asKey to it.asObject
+            }
 
-            deleteWhere {
-                selectByIds(toSet.keys.toList())
+            val deleted = deleteWhere {
+                matched
             }
             val inserted = batchInsert(
-                prepreparedData,
+                data = prepreparedData,
             ) { (k, v) ->
-                insert(k, v, this)
+                insert(
+                    k = k,
+                    v = v,
+                    it = this,
+                )
             }.map {
                 it.asKey to it.asObject
             }
-            oldObjects to inserted
+            val (removed, cleared) = removedRowsAndKeys(
+                rows = oldObjects,
+                deletedCount = deleted,
+                inserted = inserted,
+            )
+            Triple(
+                first = removed,
+                second = inserted,
+                third = cleared,
+            )
         }
 
-        val remaining = insertedResults.groupingBy {
-            it
-        }.eachCount().toMutableMap()
-        oldObjects.forEach { pair ->
-            val count = remaining[pair] ?: 0
-            if (count > 0) {
-                remaining[pair] = count - 1
-            } else {
-                _onValueRemoved.emit(value = pair)
-            }
+        removed.forEach {
+            _onValueRemoved.emit(value = it)
+        }
+        cleared.forEach {
+            _onDataCleared.emit(value = it)
         }
         insertedResults.forEach {
             _onNewValue.emit(value = it)
         }
     }
 
-    /** Deletes every row for each supplied pair and emits it once per affected row. */
-    override suspend fun remove(toRemove: Map<Key, List<Value>>) {
-        transaction(database) {
-            toRemove.flatMap { (k, values) ->
-                values.flatMap { v ->
-                    val deleted = deleteWhere { selectById(k).and(selectByValue(v)) }
-                    List(size = deleted) {
-                        k to v
-                    }
-                }
-            }
-        }.forEach {
-            _onValueRemoved.emit(it)
-        }
-    }
+    /** Reports each deleted occurrence and each key that loses its last value. */
+    override suspend fun remove(toRemove: Map<Key, List<Value>>) = removePairs(
+        toRemove = toRemove,
+        onValueRemoved = _onValueRemoved,
+        onDataCleared = _onDataCleared,
+    )
 
     /** Deletes all rows for [k] and emits [onDataCleared] even if the key had no rows. */
     override suspend fun clear(k: Key) {

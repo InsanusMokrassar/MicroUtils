@@ -4,12 +4,12 @@ import dev.inmo.micro_utils.repos.KeyValuesRepo
 import dev.inmo.micro_utils.repos.exposed.ColumnAllocator
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
-import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
 /** Alternative name for the writable one-to-many [ExposedKeyValuesRepo]. */
@@ -52,7 +52,7 @@ open class ExposedKeyValuesRepo<Key, Value>(
         get() = _onValueRemoved
     /** Receives a key when its whole list is cleared. */
     protected val _onDataCleared: MutableSharedFlow<Key> = MutableSharedFlow(extraBufferCapacity = flowsExtraBufferCapacity, onBufferOverflow = flowsBufferOverflow)
-    /** Reports keys cleared by [clear], [clearWithValue] and the clear step of [set]. */
+    /** Reports explicit clears, the clear step of [set] and keys that lose their final occurrence. */
     override val onDataCleared: Flow<Key>
         get() = _onDataCleared
 
@@ -78,30 +78,40 @@ open class ExposedKeyValuesRepo<Key, Value>(
         }.forEach { _onNewValue.emit(it) }
     }
 
-    /** Deletes every row for each supplied pair and emits it once per affected row. */
-    override suspend fun remove(toRemove: Map<Key, List<Value>>) {
-        transaction(database) {
-            toRemove.flatMap { (k, values) ->
-                values.flatMap { v ->
-                    val deleted = deleteWhere { keyColumn.eq(k).and(valueColumn.eq(v)) }
-                    List(size = deleted) {
-                        k to v
-                    }
-                }
-            }
-        }.forEach {
-            _onValueRemoved.emit(it)
-        }
+    /** Reports each deleted occurrence and each key that loses its last value. */
+    override suspend fun remove(toRemove: Map<Key, List<Value>>) = removePairs(
+        toRemove = toRemove,
+        onValueRemoved = _onValueRemoved,
+        onDataCleared = _onDataCleared,
+    ) {
+        keyColumn inList it
     }
 
-    /** Captures one key per matching row, deletes only rows containing [v] and reports each removed pair. */
+    /** Deletes only rows containing [v]. Reports each removed pair and each newly empty key once. */
     override suspend fun removeWithValue(v: Value) {
-        transaction(database) {
-            val keys = selectAll().where { selectByValue(v) }.map { it.asKey }
-            deleteWhere { selectByValue(v) }
-            keys
-        }.forEach {
-            _onValueRemoved.emit(it to v)
+        val (removed, cleared) = transaction(db = database) {
+            val matched = selectByValue(v)
+            val rows = select(column = keyColumn).where(predicate = matched).map {
+                it.asKey to v
+            }
+            if (rows.isEmpty()) return@transaction emptyList<Pair<Key, Value>>() to emptySet<Key>()
+
+            val deleted = deleteWhere {
+                matched
+            }
+            removedRowsAndKeys(
+                rows = rows,
+                deletedCount = deleted,
+            ) {
+                keyColumn inList it
+            }
+        }
+
+        removed.forEach {
+            _onValueRemoved.emit(value = it)
+        }
+        cleared.forEach {
+            _onDataCleared.emit(value = it)
         }
     }
 
