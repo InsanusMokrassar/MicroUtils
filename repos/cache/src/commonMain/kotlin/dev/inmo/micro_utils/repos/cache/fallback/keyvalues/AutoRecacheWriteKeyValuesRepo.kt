@@ -7,19 +7,20 @@ import dev.inmo.micro_utils.repos.cache.FallbackCacheRepo
 import dev.inmo.micro_utils.repos.cache.fallback.FallbackStorage
 import dev.inmo.micro_utils.repos.cache.util.PARTIAL_KVS_CACHE_WARNING
 import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
-import dev.inmo.micro_utils.repos.cache.util.refreshCacheKey
+import dev.inmo.micro_utils.repos.cache.util.refreshCacheKeys
+import dev.inmo.micro_utils.repos.cache.util.updateCachedLists
 import dev.inmo.micro_utils.repos.pagination.maxPagePagination
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Mirrors successful list mutations to the fallback map. A readable [KeyValuesRepo] can also
+ * Mirrors successful list mutations in batches to the fallback map. A readable [KeyValuesRepo] can also
  * supply current lists after source notifications. With a write-only source, changes made
  * outside this wrapper can leave cached lists stale.
  *
  * @param originalRepo Handles list mutations and may also expose reads for reconciliation.
- * @param scope Owns the optional subscriptions and per-key refresh worker.
+ * @param scope Owns the optional subscriptions and batch refresh worker.
  * @param fallback Holds one ordered list per key, preserving repeated values.
  * @param observeChanges Enable subscriptions for readable sources. A combined wrapper can supply its own.
  */
@@ -59,44 +60,32 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> internal construc
 
     init {
         if (observeChanges && originalRepo is KeyValuesRepo<Id, RegisteredObject>) {
-            originalRepo.observeKeyChanges(scope = scope) { key ->
-                fallback.write(key = key) {
-                    originalRepo.refreshCacheKey(
-                        key = key,
+            originalRepo.observeKeyChanges(scope = scope) { keys ->
+                fallback.writeBatch(keys = keys) {
+                    originalRepo.refreshCacheKeys(
+                        keys = keys,
                         cache = kvCache,
+                        background = true,
                     )
                 }
             }
         }
     }
 
-    /** Store or evict one list while the caller holds the fallback write lock. */
-    private suspend fun storeValues(
-        key: Id,
-        values: List<RegisteredObject>,
-    ) {
-        if (values.isEmpty()) {
-            kvCache.unset(toUnset = listOf(element = key))
-        } else {
-            kvCache.set(
-                k = key,
-                v = values,
-            )
-        }
-    }
-
-    /** Clear matching lists in the source, then scan cached keys to evict every list containing [v]. */
+    /** Evict matching lists together after scanning all pages so removals do not shift the next page. */
     override suspend fun clearWithValue(v: RegisteredObject) {
-        originalRepo.clearWithValue(v)
+        originalRepo.clearWithValue(v = v)
         fallback.write {
-            doForAllWithNextPaging(kvCache.maxPagePagination()) {
-                kvCache.keys(it).also {
-                    it.results.forEach { id ->
-                        kvCache.get(id) ?.takeIf { it.contains(v) } ?.let {
-                            kvCache.unset(id)
-                        }
+            val removed = mutableListOf<Id>()
+            doForAllWithNextPaging(kvCache.maxPagePagination()) { page ->
+                kvCache.keys(pagination = page).also {
+                    it.results.filterTo(destination = removed) { id ->
+                        kvCache.get(k = id)?.contains(v) == true
                     }
                 }
+            }
+            if (removed.isNotEmpty()) {
+                kvCache.unset(toUnset = removed)
             }
         }
     }
@@ -107,49 +96,44 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> internal construc
         fallback.evict(key = k)
     }
 
-    /** Remove all occurrences of the requested values from each cached list after the source succeeds. */
+    /** Remove the requested occurrences from all affected lists in one cache batch. */
     override suspend fun remove(toRemove: Map<Id, List<RegisteredObject>>) {
         originalRepo.remove(toRemove)
         fallback.writeBatch(keys = toRemove.keys) {
-            toRemove.forEach { (k, v) ->
-                storeValues(
-                    key = k,
-                    values = (kvCache.get(k) ?: return@forEach) - v,
-                )
+            kvCache.updateCachedLists(keys = toRemove.keys) { key ->
+                kvCache.get(k = key)?.minus(toRemove.getValue(key = key))
             }
         }
     }
 
-    /** After source removal, drop every [v] from cached lists and evict keys left without values. */
+    /** After source removal, batch the shortened lists and evict keys left without values. */
     override suspend fun removeWithValue(v: RegisteredObject) {
         originalRepo.removeWithValue(v)
         fallback.write {
-            kvCache.getAll().forEach { (key, values) ->
+            val lists = kvCache.getAll()
+            kvCache.updateCachedLists(keys = lists.keys) { key ->
+                val values = lists.getValue(key = key)
                 if (v in values) {
-                    storeValues(
-                        key = key,
-                        values = values - setOf(element = v),
-                    )
+                    values - setOf(element = v)
+                } else {
+                    null
                 }
             }
         }
     }
 
-    /** Store replacements in source order only after a successful write. */
+    /** Store replacements and evict empty lists together after a successful source write. */
     override suspend fun set(toSet: Map<Id, List<RegisteredObject>>) {
         originalRepo.set(toSet = toSet)
         fallback.writeBatch(keys = toSet.keys) {
-            toSet.forEach { (key, values) ->
-                storeValues(
-                    key = key,
-                    values = values.toList(),
-                )
+            kvCache.updateCachedLists(keys = toSet.keys) { key ->
+                toSet.getValue(key = key).toList()
             }
         }
     }
 
     /**
-     * Append to the source outside the fallback lock so unbuffered events can be consumed.
+     * Append outside the fallback lock, then update all affected lists in one cache batch.
      * For a write-only source, read and extend the current fallback list under the same lock.
      * For a readable source, prefer a fresh list, falling back to the pre-write list plus
      * the requested occurrences if reloading fails. Cancellation propagates.
@@ -168,8 +152,9 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> internal construc
 
         originalRepo.add(toAdd = toAdd)
         fallback.writeBatch(keys = updates.keys) {
-            updates.forEach { (key, values) ->
-                val stored = if (originalRepo is KeyValuesRepo<Id, RegisteredObject>) {
+            kvCache.updateCachedLists(keys = updates.keys) { key ->
+                val values = updates.getValue(key = key)
+                if (originalRepo is KeyValuesRepo<Id, RegisteredObject>) {
                     try {
                         originalRepo.getAll(k = key)
                     } catch (cancelled: CancellationException) {
@@ -180,10 +165,6 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> internal construc
                 } else {
                     kvCache.get(k = key).orEmpty() + values
                 }
-                storeValues(
-                    key = key,
-                    values = stored,
-                )
             }
         }
     }

@@ -1,7 +1,7 @@
 package dev.inmo.micro_utils.repos.cache.cache
 
-import dev.inmo.micro_utils.pagination.utils.getAllWithNextPaging
 import dev.inmo.micro_utils.repos.*
+import dev.inmo.micro_utils.repos.cache.util.applyCacheBatch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -29,20 +29,29 @@ open class SimpleKVCache<K, V>(
         kvParent.unset(toUnset)
     }
 
-    /** Write entries in map order. Evict if full before moving each written key to the queue's tail. */
+    /**
+     * Evict in write order and forward assignments in capacity-sized batches. Within one such
+     * batch no newly assigned key can be evicted, so all evictions can precede the shared set.
+     * A zero limit still retains the most recent entry.
+     */
     override suspend fun set(toSet: Map<K, V>) {
         syncMutex.withLock {
-            for ((k, v) in toSet) {
-                if (cacheQueue.size >= cachedValuesCount) {
-                    cacheQueue.removeFirstOrNull() ?.let {
-                        kvParent.unset(it)
+            val limit = cachedValuesCount.coerceAtLeast(minimumValue = 1)
+            for (entries in toSet.entries.asSequence().chunked(size = limit)) {
+                val evicted = mutableListOf<K>()
+                val assigned = mutableMapOf<K, V>()
+                for ((key, value) in entries) {
+                    if (cacheQueue.size >= limit) {
+                        evicted.add(element = cacheQueue.removeFirst())
                     }
+                    cacheQueue.remove(element = key)
+                    cacheQueue.addLast(element = key)
+                    assigned[key] = value
                 }
-                do {
-                    val removed = cacheQueue.remove(k)
-                } while (removed)
-                cacheQueue.addLast(k)
-                kvParent.set(k, v)
+                kvParent.applyCacheBatch(
+                    toSet = assigned,
+                    toUnset = evicted,
+                )
             }
         }
     }

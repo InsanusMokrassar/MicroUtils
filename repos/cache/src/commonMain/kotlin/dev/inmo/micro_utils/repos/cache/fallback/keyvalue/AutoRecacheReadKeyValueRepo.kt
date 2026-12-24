@@ -153,7 +153,7 @@ open class AutoRecacheReadKeyValueRepo<Id, RegisteredObject> internal constructo
     }
 
     /**
-     * Cache each value from the source page under the key reconstructed by [idGetter]. If the
+     * Cache the source page in one write using keys reconstructed by [idGetter]. If the
      * source call fails, page cached values in the requested direction.
      */
     override suspend fun values(
@@ -162,12 +162,10 @@ open class AutoRecacheReadKeyValueRepo<Id, RegisteredObject> internal constructo
     ): PaginationResult<RegisteredObject> = actionWrapper.wrap {
         originalRepo.values(pagination, reversed)
     }.getOrNull() ?.also {
-        it.results.forEach {
-            fallback.put(
-                key = idGetter(it),
-                value = it,
-            )
-        }
+        fallback.putAll(
+            values = it.results,
+            idGetter = idGetter,
+        )
     } ?: fallback.read {
         kvCache.values(
             pagination = pagination,

@@ -7,6 +7,7 @@ import dev.inmo.micro_utils.coroutines.withReadAcquire
 import dev.inmo.micro_utils.coroutines.withWriteLock
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
+import dev.inmo.micro_utils.repos.cache.util.applyCacheBatch
 import dev.inmo.micro_utils.repos.set
 
 /**
@@ -54,6 +55,29 @@ internal class FallbackStorage<K, V>(
         keys = keys,
         action = action,
     )
+
+    /** Apply an entire batch of assignments and removals under the same fallback lock. */
+    suspend fun update(
+        toSet: Map<K, V>,
+        toUnset: List<K>,
+    ) = writeBatch(keys = toSet.keys + toUnset) {
+        storage.applyCacheBatch(
+            toSet = toSet,
+            toUnset = toUnset,
+        )
+    }
+
+    /** Store a result page or a batch of returned records in one call, keeping the last value per ID. */
+    suspend fun putAll(
+        values: List<V>,
+        idGetter: (V) -> K,
+    ) {
+        if (values.isEmpty()) return
+        val entries = values.associateBy(keySelector = idGetter)
+        writeBatch(keys = entries.keys) {
+            storage.set(toSet = entries)
+        }
+    }
 
     /** Return the currently retained value for [key], or null when absent. */
     suspend fun get(key: K): V? = read(key = key) {

@@ -47,8 +47,7 @@ open class AutoRecacheWriteKeyValueRepo<Id, RegisteredObject> internal construct
     init {
         originalRepo.observeKeyChanges(
             scope = scope,
-            store = fallback::put,
-            evict = fallback::evict,
+            update = fallback::update,
         )
     }
 

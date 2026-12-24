@@ -1,6 +1,7 @@
 package dev.inmo.micro_utils.repos.transforms.kv
 
 import dev.inmo.micro_utils.coroutines.SmartKeyRWLocker
+import dev.inmo.micro_utils.coroutines.subscribeBatches
 import dev.inmo.micro_utils.coroutines.withBatchWrite
 import dev.inmo.micro_utils.coroutines.withReadAcquire
 import dev.inmo.micro_utils.coroutines.withWriteLock
@@ -9,10 +10,41 @@ import dev.inmo.micro_utils.pagination.PaginationResult
 import dev.inmo.micro_utils.pagination.utils.doAllWithCurrentPaging
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.KeyValuesRepo
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.launch
+
+/**
+ * Drain each source even when a subscriber reads a page and waits for the publishing writer.
+ * Keep the original order and duplicates within each source. Pending batches belong to the
+ * downstream collector, so cancelling it also stops every subscription.
+ */
+private fun <T> batchedNotifications(vararg sources: Flow<T>): Flow<T> = flow {
+    coroutineScope {
+        val batches = Channel<List<T>>()
+        // Attach hot sources before the collector suspends, including on the first write.
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            for (source in sources) {
+                source.subscribeBatches(scope = this) { batch ->
+                    batches.send(element = batch)
+                }
+            }
+        }.invokeOnCompletion {
+            batches.close(cause = it)
+        }
+
+        // Flow emissions must stay in the collecting coroutine.
+        for (batch in batches) {
+            for (event in batch) {
+                emit(value = event)
+            }
+        }
+    }
+}
 
 /**
  * Treats each list in [original] as one value. Assignments replace complete lists.
@@ -20,6 +52,8 @@ import kotlinx.coroutines.flow.merge
  * [get] return `null` and [contains] returns `false` for that key.
  *
  * Change notifications rebuild the current list from individual element events.
+ * Each subscriber buffers pending events without a size limit so it can safely read a page
+ * while the adapter is still publishing changes.
  * Value pages and scans hold a global read permit across the separate delegate calls.
  * Changes made directly through the underlying repository bypass this coordination.
  *
@@ -59,14 +93,15 @@ open class KeyValueFromKeyValuesRepo<Key, Value>(
      * Merges addition and removal events and rereads the affected list for each event.
      * Missing keys are skipped. A batch can produce several events with the same final list.
      */
-    override val onNewValue: Flow<Pair<Key, List<Value>>> = merge(
+    override val onNewValue: Flow<Pair<Key, List<Value>>> = batchedNotifications(
         original.onNewValue,
-        original.onValueRemoved
+        original.onValueRemoved,
     ).mapNotNull {
         it.first to (get(it.first) ?: return@mapNotNull null)
     }
-    /** Forwards whole-key clear events directly, including clears during a list replacement. */
-    override val onValueRemoved: Flow<Key> = original.onDataCleared
+
+    /** Emit each whole-key clear, including clears during a list replacement. */
+    override val onValueRemoved: Flow<Key> = batchedNotifications(original.onDataCleared)
 
     /** Clears the requested lists under one write lock, even for repeated keys. */
     override suspend fun unset(toUnset: List<Key>) {

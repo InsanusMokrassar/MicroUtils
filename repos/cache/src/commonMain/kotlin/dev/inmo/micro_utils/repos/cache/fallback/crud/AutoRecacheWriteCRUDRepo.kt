@@ -56,18 +56,17 @@ open class AutoRecacheWriteCRUDRepo<RegisteredObject, Id, InputObject> internal 
         originalRepo.observeKeyChanges(
             scope = scope,
             idGetter = idGetter,
-            store = fallback::put,
-            evict = fallback::evict,
+            update = fallback::update,
         )
     }
 
-    /** Cache each updated record returned by the source and leave unreported IDs unchanged. */
+    /** Cache the returned records together and leave unreported IDs unchanged. */
     override suspend fun update(
         values: List<UpdatedValuePair<Id, InputObject>>
-    ): List<RegisteredObject> = originalRepo.update(values).onEach {
-        fallback.put(
-            key = idGetter(it),
-            value = it,
+    ): List<RegisteredObject> = originalRepo.update(values).also {
+        fallback.putAll(
+            values = it,
+            idGetter = idGetter,
         )
     }
 
@@ -89,11 +88,11 @@ open class AutoRecacheWriteCRUDRepo<RegisteredObject, Id, InputObject> internal 
         }
     }
 
-    /** Store each created record under its assigned ID and return the source list. */
-    override suspend fun create(values: List<InputObject>): List<RegisteredObject> = originalRepo.create(values).onEach {
-        fallback.put(
-            key = idGetter(it),
-            value = it,
+    /** Store all created records together under their assigned IDs and return the source list. */
+    override suspend fun create(values: List<InputObject>): List<RegisteredObject> = originalRepo.create(values).also {
+        fallback.putAll(
+            values = it,
+            idGetter = idGetter,
         )
     }
 

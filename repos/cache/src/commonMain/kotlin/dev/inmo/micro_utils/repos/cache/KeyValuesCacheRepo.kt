@@ -10,7 +10,7 @@ import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.cache.KVCache
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
 import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
-import dev.inmo.micro_utils.repos.cache.util.refreshCacheKey
+import dev.inmo.micro_utils.repos.cache.util.refreshCacheKeys
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 
@@ -97,19 +97,38 @@ open class KeyValuesCacheRepo<Key,Value>(
     /** The writable delegate can replace a list without emitting additions for an empty list. */
     private val writer = parentRepo
 
-    /** Refresh stored keys after replacement, including transitions to an empty or absent list. */
-    override suspend fun set(toSet: Map<Key, List<Value>>) {
-        writer.set(toSet = toSet)
-        toSet.keys.forEach {
-            refreshCachedKey(k = it)
+    /** Keep the partial cache limited to keys already loaded by the reader. */
+    private suspend fun refreshCachedKeys(
+        keys: Collection<Key>,
+        background: Boolean,
+    ) {
+        locker.withWriteLock {
+            writer.refreshCacheKeys(
+                keys = keys.filter {
+                    kvCache.contains(key = it)
+                },
+                cache = kvCache,
+                background = background,
+            )
         }
     }
 
-    /** Reload the current list for any change, including a removal followed by another append. */
-    private val subscriptions = writer.observeKeyChanges(
-        scope = scope,
-        refresh = ::refreshCachedKey,
-    )
+    /** Refresh stored keys after replacement, including transitions to an empty or absent list. */
+    override suspend fun set(toSet: Map<Key, List<Value>>) {
+        writer.set(toSet = toSet)
+        refreshCachedKeys(
+            keys = toSet.keys,
+            background = false,
+        )
+    }
+
+    /** Reload the affected lists together, including removals followed by another append. */
+    private val subscriptions = writer.observeKeyChanges(scope = scope) { keys ->
+        refreshCachedKeys(
+            keys = keys,
+            background = true,
+        )
+    }
 
     /** Subscription to additions for individual keys. */
     protected val onNewJob = subscriptions[0]
@@ -119,18 +138,6 @@ open class KeyValuesCacheRepo<Key,Value>(
 
     /** Subscription to whole-list clears. */
     protected val onDataClearedJob = subscriptions[2]
-
-    /** Leave uncached keys alone so a background update cannot load an unrelated list. */
-    private suspend fun refreshCachedKey(k: Key) {
-        locker.withWriteLock {
-            if (kvCache.contains(key = k)) {
-                writer.refreshCacheKey(
-                    key = k,
-                    cache = kvCache,
-                )
-            }
-        }
-    }
 }
 
 /** Cache lists on demand and keep loaded keys up to date through change subscriptions in [scope]. */

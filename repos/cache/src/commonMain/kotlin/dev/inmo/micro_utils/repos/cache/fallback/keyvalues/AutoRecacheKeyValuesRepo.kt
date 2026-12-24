@@ -7,20 +7,20 @@ import dev.inmo.micro_utils.repos.WriteKeyValuesRepo
 import dev.inmo.micro_utils.repos.cache.fallback.ActionWrapper
 import dev.inmo.micro_utils.repos.cache.fallback.FallbackStorage
 import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
-import dev.inmo.micro_utils.repos.cache.util.refreshCacheKey
+import dev.inmo.micro_utils.repos.cache.util.refreshCacheKeys
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Shares fallback lists between a reader and writer. Source changes queue per-key reloads
+ * Shares fallback lists between a reader and writer. Source changes queue batched reloads
  * that use the same mutex as periodic snapshots. An event arriving during a snapshot can
  * therefore refresh the affected list once that snapshot has been installed. Writes still
  * require a successful source call. For [clearWithValue], the source selects the keys to
  * delete. The writer then evicts matching fallback lists without using them to select source keys.
  *
  * @param kvsRepo Supplies lists, handles writes and publishes changed keys.
- * @param scope Owns the periodic refresh, subscriptions and per-key refresh worker.
+ * @param scope Owns the periodic refresh, subscriptions and batch refresh worker.
  * @param fallback Holds the ordered lists shared by the read and write delegates.
  * @param recacheDelay Milliseconds to wait after each background refresh attempt.
  * @param actionWrapper Controls source reads requested by callers. Background refreshes bypass it.
@@ -62,12 +62,13 @@ open class AutoRecacheKeyValuesRepo<Id, RegisteredObject> private constructor(
     )
 
     init {
-        kvsRepo.observeKeyChanges(scope = scope) { key ->
+        kvsRepo.observeKeyChanges(scope = scope) { keys ->
             refreshMutex.withLock {
-                fallback.write(key = key) {
-                    kvsRepo.refreshCacheKey(
-                        key = key,
+                fallback.writeBatch(keys = keys) {
+                    kvsRepo.refreshCacheKeys(
+                        keys = keys,
                         cache = kvCache,
+                        background = true,
                     )
                 }
             }
@@ -78,7 +79,7 @@ open class AutoRecacheKeyValuesRepo<Id, RegisteredObject> private constructor(
      * Apply [ActionWrapper.Timeouted] to foreground source reads. The refresh loop uses its own schedule.
      *
      * @param originalRepo Supplies lists, handles writes and publishes changed keys.
-     * @param scope Owns the periodic refresh, subscriptions and per-key refresh worker.
+     * @param scope Owns the periodic refresh, subscriptions and batch refresh worker.
      * @param originalCallTimeoutMillis Time limit in milliseconds for each wrapped source read.
      * @param kvCache Holds the ordered lists shared by the read and write delegates.
      * @param recacheDelay Milliseconds to wait after each background refresh attempt.

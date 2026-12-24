@@ -13,7 +13,8 @@ import dev.inmo.micro_utils.repos.cache.util.ActualizeAllClearMode
 import dev.inmo.micro_utils.repos.cache.util.PARTIAL_KVS_CACHE_WARNING
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
 import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
-import dev.inmo.micro_utils.repos.cache.util.refreshCacheKey
+import dev.inmo.micro_utils.repos.cache.util.refreshCacheKeys
+import dev.inmo.micro_utils.repos.cache.util.removeCachedValues
 import dev.inmo.micro_utils.repos.transforms.kvs.asKeyValuesRepo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -220,18 +221,18 @@ open class FullWriteKeyValuesCacheRepo<Key,Value>(
 ) : WriteKeyValuesRepo<Key, Value> by parentRepo, FullCacheRepo {
     /** The source's runtime type determines whether change handlers can read back complete lists. */
     private val writer = parentRepo
-    /** Reuse one lazily created list adapter for per-key refreshes and write-only mutations. */
+    /** Reuse one list adapter when mirroring mutations from a write-only source. */
     private val kvCacheAsKeyValues by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         kvCache.asKeyValuesRepo()
     }
 
-    /** Reloads one key under [locker], or is null when the source lacks a read API. */
+    /** Keep the single-key refresh available to subclasses of this write delegate. */
     protected val refresh: (suspend (Key) -> Unit)? = if (writer is KeyValuesRepo<Key, Value>) {
-        { k ->
+        { key ->
             locker.withWriteLock {
-                storeValues(
-                    key = k,
-                    values = writer.getAll(k = k),
+                writer.refreshCacheKeys(
+                    keys = listOf(element = key),
+                    cache = kvCache,
                 )
             }
         }
@@ -239,12 +240,15 @@ open class FullWriteKeyValuesCacheRepo<Key,Value>(
         null
     }
 
-    /** Only a readable source can supply a fresh list for a pending notification. */
-    private val subscriptions = refresh ?.let {
+    /** Only a readable source can supply the current lists for a batch of notifications. */
+    private val subscriptions = if (writer is KeyValuesRepo<Key, Value>) {
         writer.observeKeyChanges(
             scope = scope,
-            refresh = it,
+            cache = kvCache,
+            locker = locker,
         )
+    } else {
+        null
     }
 
     /** Subscribe to additions when the source supports reads. */
@@ -252,21 +256,6 @@ open class FullWriteKeyValuesCacheRepo<Key,Value>(
 
     /** Subscribe to removals when the source supports reads. */
     protected val onRemoveJob = subscriptions ?.get(index = 1)
-
-    /** Replace the list through [kvCacheAsKeyValues] or clear [key] when [values] is empty. */
-    private suspend fun storeValues(
-        key: Key,
-        values: List<Value>,
-    ) {
-        if (values.isEmpty()) {
-            kvCacheAsKeyValues.clear(key)
-        } else {
-            kvCacheAsKeyValues.set(
-                k = key,
-                v = values,
-            )
-        }
-    }
 
     /**
      * For a readable source, run the operation once and let notifications refresh the cache.
@@ -364,7 +353,7 @@ fun <Key, Value> WriteKeyValuesRepo<Key, Value>.caching(
  *
  * @param kvsRepo Source of lists, mutations and change notifications.
  * @param kvCache Storage for all lists, with one entry per key and no eviction.
- * @param scope Owns the initial load, subscriptions and per-key refresh worker.
+ * @param scope Owns the initial load, subscriptions and batch refresh worker.
  * @param skipStartInvalidate Skip the initial load while still subscribing to source changes.
  * @param locker Coordinates reads, writes and refreshes. Its default blocks reads during startup loading.
  */
@@ -383,14 +372,11 @@ open class FullKeyValuesCacheRepo<Key,Value>(
 
     init {
         val initiallyLocked = locker.writeMutex.isLocked
-        kvsRepo.observeKeyChanges(scope = scope) { key ->
-            locker.withWriteLock {
-                kvsRepo.refreshCacheKey(
-                    key = key,
-                    cache = this@FullKeyValuesCacheRepo.kvCache,
-                )
-            }
-        }
+        kvsRepo.observeKeyChanges(
+            scope = scope,
+            cache = this@FullKeyValuesCacheRepo.kvCache,
+            locker = locker,
+        )
 
         if (!skipStartInvalidate) {
             scope.launchLoggingDropExceptions {
@@ -445,14 +431,12 @@ open class FullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Copy the stored lists while holding the write lock, evicting keys cleared by an empty replacement. */
+    /** Apply all confirmed lists in one batch while the caller holds the cache lock. */
     private suspend fun refreshKeys(keys: Set<Key>) {
-        keys.forEach { key ->
-            kvsRepo.refreshCacheKey(
-                key = key,
-                cache = kvCache,
-            )
-        }
+        kvsRepo.refreshCacheKeys(
+            keys = keys,
+            cache = kvCache,
+        )
     }
 
     /** Replace the source lists and reload each affected key after all source events are accepted. */
@@ -479,7 +463,7 @@ open class FullKeyValuesCacheRepo<Key,Value>(
         }
     }
 
-    /** Remove values before updating cached lists under exclusive cache access. */
+    /** Remove values before updating all affected lists in one batch under exclusive cache access. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) {
         writes.update(
             keys = toRemove.keys,
@@ -487,25 +471,10 @@ open class FullKeyValuesCacheRepo<Key,Value>(
                 kvsRepo.remove(toRemove = toRemove)
             }
         ) {
-            toRemove.forEach { (key, values) ->
-                val filtered = values.filterNot { value ->
-                    parentRepo.contains(
-                        k = key,
-                        v = value
-                    )
-                }.ifEmpty {
-                    return@forEach
-                }.toSet()
-                val resultList = kvCache.get(k = key).orEmpty() - filtered
-                if (resultList.isEmpty()) {
-                    kvCache.unset(toUnset = listOf(element = key))
-                } else {
-                    kvCache.set(
-                        k = key,
-                        v = resultList
-                    )
-                }
-            }
+            kvsRepo.removeCachedValues(
+                toRemove = toRemove,
+                cache = kvCache,
+            )
         }
     }
 

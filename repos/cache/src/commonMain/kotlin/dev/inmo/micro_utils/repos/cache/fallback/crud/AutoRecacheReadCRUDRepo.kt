@@ -131,18 +131,16 @@ open class AutoRecacheReadCRUDRepo<RegisteredObject, Id> internal constructor(
         }
     }
 
-    /** Cache every record on a successful source page. On failure, page the local records in cache order. */
+    /** Cache each successful source page in one write. On failure, page the local records in cache order. */
     override suspend fun getByPagination(
         pagination: Pagination
     ): PaginationResult<RegisteredObject> = actionWrapper.wrap {
         originalRepo.getByPagination(pagination)
     }.getOrNull() ?.also {
-        it.results.forEach {
-            fallback.put(
-                key = idGetter(it),
-                value = it,
-            )
-        }
+        fallback.putAll(
+            values = it.results,
+            idGetter = idGetter,
+        )
     } ?: fallback.read {
         kvCache.values(pagination = pagination)
     }

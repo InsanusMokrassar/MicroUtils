@@ -8,6 +8,7 @@ import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.cache.KVCache
 import dev.inmo.micro_utils.repos.cache.util.ActualizeAllClearMode
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
+import dev.inmo.micro_utils.repos.cache.util.applyCacheBatch
 import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,21 +97,16 @@ open class WriteCRUDCacheRepo<ObjectType, IdType, InputValueType>(
     /** IDs reported as deleted by the source. */
     override val deletedObjectsIdsFlow: Flow<IdType> by parentRepo::deletedObjectsIdsFlow
 
-    /** Refresh the current record by ID when possible. Keep using payloads for write-only sources. */
+    /** Apply each batch under one lock, reading current records when the source supports lookups. */
     private val subscriptions = parentRepo.observeKeyChanges(
         scope = scope,
         idGetter = idGetter,
-        store = { id, record ->
+        update = { toSet, toUnset ->
             locker.withWriteLock {
-                kvCache.set(
-                    k = id,
-                    v = record,
+                kvCache.applyCacheBatch(
+                    toSet = toSet,
+                    toUnset = toUnset,
                 )
-            }
-        },
-        evict = { id ->
-            locker.withWriteLock {
-                kvCache.unset(toUnset = listOf(element = id))
             }
         },
     )

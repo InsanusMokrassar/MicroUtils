@@ -1,14 +1,18 @@
 package full
 
+import dev.inmo.micro_utils.pagination.FirstPagePagination
 import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.repos.common.tests.CommonCRUDRepoTests
 import dev.inmo.micro_utils.repos.exposed.onetomany.ExposedKeyValuesRepo
+import dev.inmo.micro_utils.repos.transforms.kv.asKeyValueRepo
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -23,8 +27,8 @@ class ExposedRepositoryRegressionTests {
     /** Construct both tables in the same test database when comparing read behavior. */
     private val db = createDatabase(filename = path)
 
-    /** The public repository uses the default implementation of set. */
-    private fun publicRepo() = ExposedKeyValuesRepo(
+    /** Use the public repository's default set implementation with a configurable event buffer. */
+    private fun publicRepo(eventCapacity: Int = Int.MAX_VALUE) = ExposedKeyValuesRepo(
         database = db,
         keyColumnAllocator = {
             text(name = "key")
@@ -32,7 +36,8 @@ class ExposedRepositoryRegressionTests {
         valueColumnAllocator = {
             text(name = "value")
         },
-        tableName = "pairs"
+        tableName = "pairs",
+        flowsExtraBufferCapacity = eventCapacity,
     )
 
     /** Dispose of the database created for the current test. */
@@ -73,6 +78,82 @@ class ExposedRepositoryRegressionTests {
         assertEquals(
             expected = listOf(element = "new"),
             actual = repo.getAll(k = "a")
+        )
+    }
+
+    /** Reading the page from the first removal must not prevent the writer from clearing later keys. */
+    @Test
+    fun removalSubscriberCanReadValuesDuringBatch() = runTest {
+        val repo = publicRepo(eventCapacity = 1).asKeyValueRepo()
+        val keys = (1..4).map {
+            it.toString()
+        }
+        repo.set(
+            toSet = keys.associateWith {
+                listOf(element = it)
+            },
+        )
+        val removed = mutableListOf<String>()
+        val listener = launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.onValueRemoved.take(count = keys.size).collect { key ->
+                val page = repo.values(pagination = FirstPagePagination(size = keys.size))
+                assertEquals(
+                    expected = emptyList(),
+                    actual = page.results,
+                )
+                removed.add(element = key)
+            }
+        }
+
+        withTimeout(timeMillis = 1000L) {
+            repo.unset(toUnset = keys)
+            listener.join()
+        }
+        assertEquals(
+            expected = keys,
+            actual = removed,
+        )
+    }
+
+    /** A burst longer than the merge buffer must preserve duplicate assignments during a filtered scan. */
+    @Test
+    fun assignmentSubscriberCanReadFilteredKeysDuringBatch() = runTest {
+        val repo = publicRepo(eventCapacity = 1).asKeyValueRepo()
+        val repeated = List(size = 128) {
+            "x"
+        }
+        val other = listOf(element = "y")
+        val observed = mutableListOf<Pair<String, List<String>>>()
+        val listener = launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.onNewValue.take(count = repeated.size + 1).collect { change ->
+                if (observed.isEmpty()) {
+                    val page = repo.keys(
+                        v = repeated,
+                        pagination = FirstPagePagination(size = 2),
+                    )
+                    assertEquals(
+                        expected = listOf(element = "a"),
+                        actual = page.results,
+                    )
+                }
+                observed.add(element = change)
+            }
+        }
+
+        withTimeout(timeMillis = 1000L) {
+            repo.set(
+                toSet = mapOf(
+                    "a" to repeated,
+                    "b" to other,
+                ),
+            )
+            listener.join()
+        }
+        assertEquals(
+            expected = List(size = repeated.size) {
+                "a" to repeated
+            } + ("b" to other),
+            actual = observed,
         )
     }
 
