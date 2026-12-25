@@ -9,7 +9,7 @@ import dev.inmo.micro_utils.repos.ReadKeyValueRepo
 import dev.inmo.micro_utils.repos.ReadKeyValuesRepo
 
 /**
- * Treats each iterable in [original] as one key's values. Iteration order defines the
+ * Uses the first occurrence of each value in [original]. Iteration order defines the
  * list order, so reading the same entry repeatedly requires a reusable iterable. The
  * underlying store determines which keys exist, including any stored empty collections.
  *
@@ -19,7 +19,7 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
     private val original: ReadKeyValueRepo<Key, ValuesIterable>
 ) : ReadKeyValuesRepo<Key, Value> {
     /**
-     * Materializes the iterable at [k] before applying [reversed] and [pagination].
+     * Deduplicates the iterable at [k] before applying [reversed] and [pagination].
      * A missing key produces an empty page with the requested number and size.
      */
     override suspend fun get(
@@ -28,7 +28,10 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
         reversed: Boolean
     ): PaginationResult<Value> {
         val iterable = original.get(k) ?: return emptyPaginationResult(pagination)
-        return iterable.toList().paginate(pagination, reversed)
+        return iterable.distinct().paginate(
+            with = pagination,
+            reversed = reversed
+        )
     }
 
     /** Forwards unfiltered key pages, including their distinct-key totals, to the caller. */
@@ -37,13 +40,13 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
         reversed: Boolean
     ): PaginationResult<Key> = original.keys(pagination, reversed)
 
-    /** Loads all entries and sums their iterable lengths, including repeated elements. */
+    /** Sums the number of distinct values under each key. */
     override suspend fun count(): Long = original.getAll().values.sumOf {
-        it.count().toLong()
+        it.toSet().size.toLong()
     }
 
-    /** Counts elements in the stored iterable, returning zero for an absent key. */
-    override suspend fun count(k: Key): Long = original.get(k) ?.count() ?.toLong() ?: 0L
+    /** Counts distinct elements in the stored iterable, returning zero for an absent key. */
+    override suspend fun count(k: Key): Long = original.get(k = k)?.toSet()?.size?.toLong() ?: 0L
 
     /** Tests membership of [v] in the stored iterable, returning `false` when [k] is absent. */
     override suspend fun contains(k: Key, v: Value): Boolean = original.get(k) ?.contains(v) == true

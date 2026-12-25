@@ -12,9 +12,9 @@ import org.jetbrains.exposed.v1.jdbc.Database
 typealias ExposedReadOneToManyKeyValueRepo<Key, Value> = ExposedReadKeyValuesRepo<Key, Value>
 
 /**
- * Initializes a two-column Exposed table on construction and decodes each row as one value occurrence.
- * Equal pairs are allowed. Key pages sort by [keyColumn], while value lists use database row order
- * without an explicit `ORDER BY`.
+ * Initializes a two-column Exposed table on construction. Repeated rows in existing tables count
+ * as one pair. Key pages sort by [keyColumn], while value lists use database row order without
+ * an explicit `ORDER BY`.
  *
  * @param database Database in which to initialize and query the table.
  * @param keyColumnAllocator Declares the column used for key comparisons and page ordering.
@@ -28,6 +28,10 @@ open class ExposedReadKeyValuesRepo<Key, Value>(
     valueColumnAllocator: ColumnAllocator<Value>,
     tableName: String? = null
 ) : ReadKeyValuesRepo<Key, Value>, ExposedRepo, AbstractExposedReadKeyValuesRepo<Key, Value>(database, tableName) {
+    /** Use SQL DISTINCT for the direct key and value mapping unless a subclass adds more columns. */
+    internal override val distinctRowsAreDistinctPairs: Boolean
+        get() = columns.size == 2
+
     /** Groups rows into lists and orders distinct key pages. */
     override val keyColumn: Column<Key> = keyColumnAllocator()
     /** Reads [keyColumn] from full rows and distinct key projections. */
@@ -35,7 +39,7 @@ open class ExposedReadKeyValuesRepo<Key, Value>(
         get() = get(keyColumn)
     /** Matches every row whose [valueColumn] equals the requested value. */
     override val selectByValue: (Value) -> Op<Boolean> = { valueColumn.eq(it) }
-    /** Reads one occurrence directly from [valueColumn]. */
+    /** Reads the stored value directly from [valueColumn]. */
     override val ResultRow.asObject: Value
         get() = get(valueColumn)
     /** Matches all rows with the supplied key in [keyColumn]. */

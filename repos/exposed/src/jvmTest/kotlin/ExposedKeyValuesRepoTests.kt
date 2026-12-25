@@ -54,18 +54,40 @@ class ExposedKeyValuesRepoTests : CommonKeyValuesRepoTests() {
 
     override val repoCreator: suspend () -> KeyValuesRepo<String, String> = { Repo(database!!) }
 
+    /** Repeated inputs count once under a key and still match every distinct key. */
     @Test
     fun paginatesDistinctKeysWhenMatchingValuesRepeat() = runTest {
         val repo = repoCreator()
-        repo.set(mapOf("first" to listOf("match", "match"), "second" to listOf("match"), "third" to listOf("other")))
+        repo.set(
+            toSet = mapOf(
+                "first" to listOf(
+                    "match",
+                    "match",
+                ),
+                "second" to listOf(element = "match"),
+                "third" to listOf(element = "other"),
+            ),
+        )
         assertEquals(
-            expected = 2L,
+            expected = 1L,
             actual = repo.count(k = "first")
         )
 
-        val page = repo.keys("match", Pagination(1, 1))
+        val page = repo.keys(
+            v = "match",
+            pagination = Pagination(
+                page = 1,
+                size = 1,
+            ),
+        )
 
-        assertEquals(listOf("second"), page.results)
-        assertEquals(2L, page.objectsNumber)
+        assertEquals(
+            expected = listOf(element = "second"),
+            actual = page.results,
+        )
+        assertEquals(
+            expected = 2L,
+            actual = page.objectsNumber,
+        )
     }
 }

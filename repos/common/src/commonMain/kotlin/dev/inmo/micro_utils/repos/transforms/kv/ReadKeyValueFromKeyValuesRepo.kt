@@ -14,7 +14,7 @@ import dev.inmo.micro_utils.repos.transforms.kvs.ReadKeyValuesFromKeyValueRepo
  * Exposes each complete list in [original] as a single value. Counts and page boundaries
  * refer to distinct keys. Reversing a page changes key order and leaves each list intact.
  *
- * @param original Source of keys and ordered lists, including repeated elements.
+ * @param original Source of keys and ordered lists of distinct values.
  */
 open class ReadKeyValueFromKeyValuesRepo<Key, Value>(
     private val original: ReadKeyValuesRepo<Key, Value>
@@ -63,7 +63,7 @@ open class ReadKeyValueFromKeyValuesRepo<Key, Value>(
     override suspend fun getAll(): Map<Key, List<Value>> = original.getAll()
 
     /**
-     * Scans keys and compares whole lists with [v], including order and duplicate counts.
+     * Scans keys and compares the complete stored lists with [v] in order.
      * Reverses and pages the matching keys only after filtering.
      */
     override suspend fun keys(v: List<Value>, pagination: Pagination, reversed: Boolean): PaginationResult<Key> {

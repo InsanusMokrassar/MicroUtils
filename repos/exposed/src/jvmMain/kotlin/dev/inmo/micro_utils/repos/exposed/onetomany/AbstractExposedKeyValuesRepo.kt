@@ -10,9 +10,10 @@ import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 
 /**
- * Stores a row for each value using a subclass-defined [insert] mapping. The table must accept duplicate
- * pairs. Each batch of additions, replacements or removals runs in one transaction.
- * [clearWithValue] clears each matching key separately.
+ * Stores each value once under its key using a subclass-defined [insert] mapping. This instance
+ * serializes writes and runs each batch of additions, replacements or removals in one transaction.
+ * [clearWithValue] clears each matching key separately. Independent writers must coordinate through
+ * the database to prevent concurrent insertion of the same pair.
  *
  * @param database Database used for all reads and writes.
  * @param tableName SQL table name, derived by Exposed when omitted.
@@ -35,14 +36,14 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
     /** Report one final list or deletion per affected key, including direct repository writes. */
     override val onListsChanged = changes.flow
 
-    /** Receives inserted pairs, including duplicate occurrences. */
+    /** Receives each newly inserted pair once per operation. */
     protected val _onNewValue: MutableSharedFlow<Pair<Key, Value>> = MutableSharedFlow(extraBufferCapacity = flowsExtraBufferCapacity, onBufferOverflow = flowsBufferOverflow)
-    /** Publishes one event per inserted occurrence, without replay. */
+    /** Publishes one event per inserted pair, without replay. */
     override val onNewValue: Flow<Pair<Key, Value>>
         get() = _onNewValue.asSharedFlow()
-    /** Receives individual removals, preserving repeated key-value pairs. */
+    /** Receives each removed key-value pair once. */
     protected val _onValueRemoved: MutableSharedFlow<Pair<Key, Value>> = MutableSharedFlow(extraBufferCapacity = flowsExtraBufferCapacity, onBufferOverflow = flowsBufferOverflow)
-    /** Reports rows deleted by [remove] and occurrences lost when [set] replaces a list. */
+    /** Reports pairs deleted by [remove] and values lost when [set] replaces a list. */
     override val onValueRemoved: Flow<Pair<Key, Value>>
         get() = _onValueRemoved.asSharedFlow()
     /** Receives a key when its whole list is cleared. */
@@ -51,10 +52,10 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
     override val onDataCleared: Flow<Key>
         get() = _onDataCleared.asSharedFlow()
 
-    /** Assigns the columns for one occurrence of [v] under [k] in a single or batch insert statement. */
+    /** Assigns the columns for [v] under [k] in a single or batch insert statement. */
     protected abstract fun insert(k: Key, v: Value, it: UpdateBuilder<Int>)
 
-    /** Publish one occurrence per successful insert and one snapshot per affected list. */
+    /** Append unseen values in input order, publishing one snapshot per affected list. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) = changes.add(
         toAdd = toAdd,
         onNewValue = _onNewValue,
@@ -62,14 +63,14 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
     )
 
     /**
-     * Reads and deletes the old rows for [toSet], then inserts all replacement rows in the same transaction.
-     * Reports excess old occurrences through [onValueRemoved], keys left empty through [onDataCleared]
-     * and every inserted occurrence through [onNewValue]. A nonempty replacement keeps the key.
+     * Reads and deletes the old rows for [toSet], then inserts each distinct replacement value
+     * in first occurrence order in the same transaction. Reports lost pairs through [onValueRemoved],
+     * keys left empty through [onDataCleared] and inserted pairs through [onNewValue].
      */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         if (toSet.isEmpty()) return
-        val prepreparedData = toSet.flatMap { (k, vs) ->
-            vs.map { v ->
+        val replacements = toSet.flatMap { (k, vs) ->
+            vs.distinct().map { v ->
                 k to v
             }
         }
@@ -89,8 +90,15 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
                 val deleted = deleteWhere {
                     matched
                 }
+                val retained = if (deleted == oldObjects.size) {
+                    emptySet()
+                } else {
+                    selectAll().where(predicate = matched).mapTo(destination = mutableSetOf()) {
+                        it.asKey to it.asObject
+                    }
+                }
                 val inserted = batchInsert(
-                    data = prepreparedData,
+                    data = if (retained.isEmpty()) replacements else replacements - retained,
                 ) { (k, v) ->
                     insert(
                         k = k,
@@ -124,7 +132,7 @@ abstract class AbstractExposedKeyValuesRepo<Key, Value>(
         }
     }
 
-    /** Reports each deleted occurrence and each key that loses its last value. */
+    /** Reports each deleted pair and each key that loses its last value. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) = removePairs(
         toRemove = toRemove,
         changes = changes,

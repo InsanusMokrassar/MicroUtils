@@ -2,6 +2,7 @@ package dev.inmo.micro_utils.repos.exposed.onetomany
 
 import dev.inmo.micro_utils.pagination.*
 import dev.inmo.micro_utils.pagination.utils.optionallyReverse
+import dev.inmo.micro_utils.pagination.utils.paginate
 import dev.inmo.micro_utils.repos.ReadKeyValuesRepo
 import dev.inmo.micro_utils.repos.exposed.*
 import dev.inmo.micro_utils.repos.exposed.utils.selectPaginated
@@ -15,8 +16,9 @@ import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
 /**
- * Reads lists from an Exposed table with one row per value occurrence. Key pages select distinct keys
- * in [keyColumn] order. Value lists follow [selectAll] row order. Its default query has no explicit
+ * Reads each value once per key, at its first position in [selectAll] row order. Custom mappings
+ * can decode different rows to the same value, so the default counts and pages decoded values.
+ * Key pages select distinct keys in [keyColumn] order. The default value query has no explicit
  * ordering, so a stable list order across queries requires an ordered query from the subclass.
  *
  * @param database Database used for read transactions.
@@ -36,18 +38,39 @@ abstract class AbstractExposedReadKeyValuesRepo<Key, Value>(
     /** Identifies all rows belonging to the same list by their [asKey] value. */
     override val ResultRow.asId: Key
         get() = asKey
-    /** Matches every occurrence of a value across all keys, consistently with [asObject]. */
+    /** Matches every row encoding a value across all keys, consistently with [asObject]. */
     abstract val selectByValue: (Value) -> Op<Boolean>
 
-    /** Counts all rows belonging to [k], including duplicate values. */
-    override suspend fun count(k: Key): Long = transaction(database) { selectAll().where { selectById(k) }.count() }
+    /** Whether SQL DISTINCT on the projected columns identifies exactly one row per decoded pair. */
+    internal open val distinctRowsAreDistinctPairs: Boolean = false
 
-    /** Counts value occurrences across all keys. The total for distinct keys is available from [keys]. */
-    override suspend fun count(): Long = transaction(database) { selectAll().count() }
+    /** Counts distinct values belonging to [k], including on tables with repeated rows. */
+    override suspend fun count(k: Key): Long = transaction(db = database) {
+        val rows = selectAll().where(predicate = selectById(k))
+        if (distinctRowsAreDistinctPairs) {
+            rows.withDistinct().count()
+        } else {
+            rows.asSequence().distinctBy {
+                it.asObject
+            }.count().toLong()
+        }
+    }
+
+    /** Counts each key-value pair once. A value under two keys contributes twice. */
+    override suspend fun count(): Long = transaction(db = database) {
+        val rows = selectAll()
+        if (distinctRowsAreDistinctPairs) {
+            rows.withDistinct().count()
+        } else {
+            rows.asSequence().distinctBy {
+                it.asKey to it.asObject
+            }.count().toLong()
+        }
+    }
 
     /**
-     * Counts matching rows before applying the limit and offset. For a reverse page, computes the slice
-     * from the end and reverses only the rows in that slice.
+     * Selects distinct values before reversing or paging. For direct column mappings SQL counts and
+     * slices the distinct rows, so a reverse page only needs to reverse the selected slice.
      *
      * @return A page with the full value count for [k], including when the requested page is empty.
      */
@@ -55,8 +78,18 @@ abstract class AbstractExposedReadKeyValuesRepo<Key, Value>(
         k: Key,
         pagination: Pagination,
         reversed: Boolean
-    ): PaginationResult<Value> = transaction(database) {
-        val query = selectAll().where { selectById(k) }
+    ): PaginationResult<Value> = transaction(db = database) {
+        val query = selectAll().where(predicate = selectById(k))
+        if (!distinctRowsAreDistinctPairs) {
+            return@transaction query.asSequence().map {
+                it.asObject
+            }.distinct().toList().paginate(
+                with = pagination,
+                reversed = reversed,
+            )
+        }
+
+        query.withDistinct()
         val count = query.count()
         val first = pagination.firstIndex.toLong()
         val end = (count - first).coerceAtLeast(minimumValue = 0L)
@@ -103,21 +136,24 @@ abstract class AbstractExposedReadKeyValuesRepo<Key, Value>(
         selectAll().where { selectById(k).and(selectByValue(v)) }.limit(1).any()
     }
 
-    /**
-     * Groups rows by key, preserving duplicates and reversing each list independently when [reverseLists] is true.
-     */
-    override suspend fun getAll(reverseLists: Boolean): Map<Key, List<Value>> = transaction(database) {
-        val query = selectAll()
-        query.asSequence().map { it.asKey to it.asObject }.groupBy { it.first }.mapValues {
-            it.value.map { it.second }.optionallyReverse(reverse = reverseLists)
+    /** Groups distinct values by key and reverses each list independently when [reverseLists] is true. */
+    override suspend fun getAll(reverseLists: Boolean): Map<Key, List<Value>> = transaction(db = database) {
+        selectAll().groupBy(
+            keySelector = {
+                it.asKey
+            },
+            valueTransform = {
+                it.asObject
+            },
+        ).mapValues {
+            it.value.distinct().optionallyReverse(reverse = reverseLists)
         }
     }
 
-    /** Reads all matching rows in one query and reverses the resulting list if requested. */
-    override suspend fun getAll(k: Key, reversed: Boolean): List<Value> = transaction(database) {
-        val query = selectAll().where { selectById(k) }
-        query.map {
+    /** Reads the first occurrence of each value under [k] and optionally reverses that list. */
+    override suspend fun getAll(k: Key, reversed: Boolean): List<Value> = transaction(db = database) {
+        selectAll().where(predicate = selectById(k)).asSequence().map {
             it.asObject
-        }.optionallyReverse(reverse = reversed)
+        }.distinct().toList().optionallyReverse(reverse = reversed)
     }
 }

@@ -29,12 +29,12 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * Tries source reads before consulting cached lists. Successful pages replace a list only
- * when they contain all occurrences. Periodic snapshots rebuild the full map. Until a snapshot
+ * when they contain all values. Periodic snapshots rebuild the full map. Until a snapshot
  * succeeds, fallback queries can return a subset of the source data.
  *
- * @param originalRepo Supplies lists, matching keys and occurrence counts.
+ * @param originalRepo Supplies lists, matching keys and value counts.
  * @param scope Owns the periodic refresh job.
- * @param fallback Stores lists in forward order, including repeated values.
+ * @param fallback Stores lists in forward order. Reads keep the first copy of each value.
  * @param recacheDelay Milliseconds to wait after each background refresh attempt.
  * @param actionWrapper Controls source reads requested by callers. Background refreshes bypass it.
  */
@@ -82,10 +82,10 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject> internal construct
     /**
      * Apply [ActionWrapper.Timeouted] to foreground source reads. The refresh loop uses its own schedule.
      *
-     * @param originalRepo Supplies lists, matching keys and occurrence counts.
+     * @param originalRepo Supplies lists, matching keys and value counts.
      * @param scope Owns the periodic refresh job.
      * @param originalCallTimeoutMillis Time limit in milliseconds for each wrapped source read.
-     * @param kvCache Stores lists in forward order, including repeated values.
+     * @param kvCache Stores lists in forward order. Reads keep the first copy of each value.
      * @param recacheDelay Milliseconds to wait after each background refresh attempt.
      */
     constructor(
@@ -119,13 +119,13 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject> internal construct
         }
     }
 
-    /** Use the source total or sum cached list lengths on failure, including repeated occurrences. */
+    /** Use the source total or count distinct values per cached key on failure. */
     override suspend fun count(): Long = actionWrapper.wrap {
         originalRepo.count()
     }.getOrElse {
         fallback.read {
             kvCache.getAll().values.sumOf {
-                it.size.toLong()
+                it.toSet().size.toLong()
             }
         }
     }
@@ -133,7 +133,7 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject> internal construct
     /**
      * On source failure, read cached key pages in the requested order until [pagination] is full.
      * Count matches in the remaining value pages to keep [PaginationResult.objectsNumber] exact.
-     * Multiple occurrences of [v] contribute a single key.
+     * Each key containing [v] contributes once.
      */
     override suspend fun keys(
         v: RegisteredObject,
@@ -196,8 +196,8 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject> internal construct
 
     /**
      * On success, evict [k] for a zero total or cache a complete page in forward order. A partial
-     * page leaves the cached list intact. On failure, page the cached list in the requested direction
-     * or return an empty page for a missing key.
+     * page leaves the cached list intact. On failure, deduplicate cached values before reversing
+     * and paging them or return an empty page for a missing key.
      */
     override suspend fun get(
         k: Id,
@@ -213,22 +213,22 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject> internal construct
                 value = if (reversed) page.results.reversed() else page.results.toList(),
             )
         }
-    } ?: fallback.get(key = k) ?.paginate(
+    } ?: fallback.get(key = k)?.distinct()?.paginate(
         with = pagination,
         reversed = reversed,
     ) ?: emptyPaginationResult(pagination)
 
-    /** Use the source count or the length of the cached list, defaulting to zero on a cache miss. */
+    /** Use the source count or the number of distinct cached values, defaulting to zero on a miss. */
     override suspend fun count(k: Id): Long = actionWrapper.wrap {
         originalRepo.count(k)
     }.getOrElse {
-        fallback.get(key = k) ?.size ?.toLong() ?: 0L
+        fallback.get(key = k)?.toSet()?.size?.toLong() ?: 0L
     }
 
     /**
      * Use cached membership if the source check fails. When a successful check disagrees with
-     * an existing cached list, remove all stale occurrences or try to reload the list to recover
-     * a missing value and its position.
+     * an existing cached list, remove the stale value and keep distinct siblings in order or
+     * try to reload the list to recover a missing value and its position.
      */
     override suspend fun contains(
         k: Id,
@@ -250,7 +250,7 @@ open class AutoRecacheReadKeyValuesRepo<Id, RegisteredObject> internal construct
                 originalRepo.getAll(k = k)
             }.getOrNull() ?: return present
         } else {
-            values - setOf(element = v)
+            (values - setOf(element = v)).distinct()
         }
 
         fallback.write(key = k) {

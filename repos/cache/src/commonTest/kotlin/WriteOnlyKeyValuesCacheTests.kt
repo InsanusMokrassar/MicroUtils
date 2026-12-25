@@ -51,7 +51,7 @@ class WriteOnlyKeyValuesCacheTests {
                 /** Allow just one queued clear behind the subscriber. */
                 override val onDataCleared = MutableSharedFlow<Int>(extraBufferCapacity = 1)
 
-                /** Publish every occurrence before returning control to the cache writer. */
+                /** Publish each new pair before returning control to the cache writer. */
                 override suspend fun add(toAdd: Map<Int, List<Int>>) {
                     data.add(toAdd = toAdd)
                     toAdd.forEach { (key, values) ->
@@ -95,10 +95,11 @@ class WriteOnlyKeyValuesCacheTests {
                 )
             }
 
-            val lists = (1..4).associateWith {
-                List(size = 2) {
-                    7
-                }
+            val lists = (1..4).associateWith { key ->
+                listOf(
+                    7,
+                    key,
+                )
             }
             checkBatch(
                 events = writer.onNewValue,

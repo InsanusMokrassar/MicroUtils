@@ -24,10 +24,10 @@ internal fun <Key, Value> WriteKeyValuesRepo<Key, Value>.withBatchedNotification
 
     val source = this
     return object : WriteKeyValuesRepo<Key, Value> by source {
-        /** Preserve every added occurrence, including duplicates. */
+        /** Forward additions in source order, including a value added again after removal. */
         override val onNewValue = batchedNotifications(source.onNewValue)
 
-        /** Preserve every removed occurrence in source order. */
+        /** Forward each removed pair in source order. */
         override val onValueRemoved = batchedNotifications(source.onValueRemoved)
 
         /** Accept all cleared keys while the subscriber waits for the mirrored write. */
@@ -56,7 +56,8 @@ internal suspend fun <Key, Value> KeyValuesRepo<Key, Value>.refreshCacheKeys(
 
 /**
  * Apply list changes under the caller's write lock. A null result skips the key, an empty
- * list evicts it and all other lists retain the order and multiplicity supplied by [resolve].
+ * list evicts it and all other lists keep the first occurrence of each value. This also
+ * normalizes older cache entries when a write is mirrored without reloading the source.
  */
 internal suspend fun <Key, Value> KeyValueRepo<Key, List<Value>>.updateCachedLists(
     keys: Collection<Key>,
@@ -69,7 +70,7 @@ internal suspend fun <Key, Value> KeyValueRepo<Key, List<Value>>.updateCachedLis
         if (values.isEmpty()) {
             toUnset.add(element = key)
         } else {
-            toSet[key] = values
+            toSet[key] = values.distinct()
         }
     }
     applyCacheBatch(
@@ -78,7 +79,7 @@ internal suspend fun <Key, Value> KeyValueRepo<Key, List<Value>>.updateCachedLis
     )
 }
 
-/** Remove all occurrences confirmed absent from the source without disturbing remaining values. */
+/** Remove values confirmed absent from the source without disturbing the order of remaining values. */
 internal suspend fun <Key, Value> KeyValuesRepo<Key, Value>.removeCachedValues(
     toRemove: Map<Key, List<Value>>,
     cache: KeyValueRepo<Key, List<Value>>,

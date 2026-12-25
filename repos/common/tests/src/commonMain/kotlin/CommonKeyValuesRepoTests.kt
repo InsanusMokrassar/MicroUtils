@@ -67,7 +67,7 @@ abstract class CommonKeyValuesRepoTests : CommonRepoTests<KeyValuesRepo<String, 
     @Test
     fun countsValuesByKey() = read(test = ReadKeyValuesRepoTests::countsValuesByKey)
 
-    /** Checks total occurrences in empty and populated storage. */
+    /** Checks distinct key-value pairs in empty and populated storage. */
     @Test
     fun countsAllKeyValuePairs() = read(test = ReadKeyValuesRepoTests::countsAllKeyValuePairs)
 
@@ -79,10 +79,10 @@ abstract class CommonKeyValuesRepoTests : CommonRepoTests<KeyValuesRepo<String, 
     @Test
     fun getsAllEntries() = read(test = ReadKeyValuesRepoTests::getsAllEntries)
 
-    /** R42. Checks occurrence events, counts and pages after repeated additions. */
+    /** R42. Checks addition events, counts and pages after repeated inputs. */
     @Test
-    fun R42AddPreservesRepeatedValuesAndCounts() = write(
-        test = WriteKeyValuesRepoTests::R42AddPreservesRepeatedValuesAndCounts
+    fun R42AddIgnoresRepeatedValues() = write(
+        test = WriteKeyValuesRepoTests::R42AddIgnoresRepeatedValues
     )
 
     /** R42. Checks batches containing the same key more than once. */
@@ -91,16 +91,16 @@ abstract class CommonKeyValuesRepoTests : CommonRepoTests<KeyValuesRepo<String, 
         test = WriteKeyValuesRepoTests::R42BatchesKeepEveryListForTheSameKey
     )
 
-    /** R42. Checks replacement order, multiplicity and deletion. */
+    /** R42. Checks replacement order, uniqueness and deletion. */
     @Test
-    fun R42SetPreservesRepeatedValuesAndEmptyDeletes() = write(
-        test = WriteKeyValuesRepoTests::R42SetPreservesRepeatedValuesAndEmptyDeletes
+    fun R42SetKeepsFirstOccurrencesAndEmptyDeletes() = write(
+        test = WriteKeyValuesRepoTests::R42SetKeepsFirstOccurrencesAndEmptyDeletes
     )
 
-    /** R42. Checks removal events and repeated survivors across matching keys. */
+    /** R42. Checks removal events and surviving values across matching keys. */
     @Test
-    fun R42RemoveAllOccurrencesAndKeepRepeatedSiblings() = write(
-        test = WriteKeyValuesRepoTests::R42RemoveAllOccurrencesAndKeepRepeatedSiblings
+    fun R42RemoveReportsEachPairOnce() = write(
+        test = WriteKeyValuesRepoTests::R42RemoveReportsEachPairOnce
     )
 
     /** Checks appending to existing and missing lists. */
@@ -144,6 +144,23 @@ abstract class CommonKeyValuesRepoTests : CommonRepoTests<KeyValuesRepo<String, 
             changes = repo,
             writer = repo
         ).reportsWholeListChangesWhenAvailable()
+    }
+
+    /** Concurrent appends to the same key must create just one copy of the value. */
+    @Test
+    fun concurrentAppendsKeepOnePair() = contract { repo ->
+        List(size = 4) {
+            launch {
+                repo.add(
+                    k = "key",
+                    v = listOf(element = "value")
+                )
+            }
+        }.joinAll()
+        assertContentEquals(
+            expected = listOf(element = "value"),
+            actual = repo.getAll(k = "key")
+        )
     }
 
     /** Repeat concurrent assignments across independent keys and append one more value per key. */

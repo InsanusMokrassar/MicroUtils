@@ -277,9 +277,9 @@ class AutoRecacheRegressionTests {
         )
     }
 
-    /** R42. Reading part of a list repeatedly must preserve the full snapshot during an outage. */
+    /** R42. Reading partial pages must preserve the full list of distinct values during an outage. */
     @Test
-    fun R42PageReadsPreserveRepeatedValuesOffline() = runTest {
+    fun R42PageReadsPreserveUniqueValuesOffline() = runTest {
         val values = listOf(
             1,
             2,
@@ -307,12 +307,58 @@ class AutoRecacheRegressionTests {
         }
         offline = true
         assertEquals(
-            expected = values,
+            expected = (1..3).toList(),
             actual = repo.getAll(k = 1),
         )
         assertEquals(
-            expected = values.size.toLong(),
+            expected = 3L,
             actual = repo.count(k = 1),
+        )
+    }
+
+    /** Older entries with repeated values must provide consistent lists, counts and pages offline. */
+    @Test
+    fun offlineReadsDeduplicatePreloadedListsBeforePaging() = runTest {
+        val repeated = listOf(
+            7,
+            8,
+            7,
+        )
+        val cache = MapKeyValueRepo(map = mutableMapOf(1 to repeated))
+        val repo = AutoRecacheReadKeyValuesRepo(
+            originalRepo = MapKeyValuesRepo<Int, Int>(),
+            scope = backgroundScope,
+            kvCache = cache,
+            actionWrapper = offlineWhen {
+                true
+            },
+        )
+        repo.autoUpdateJob.cancel()
+
+        assertEquals(
+            expected = (7..8).toList(),
+            actual = repo.getAll(k = 1),
+        )
+        assertEquals(
+            expected = 2L,
+            actual = repo.count(k = 1),
+        )
+        assertEquals(
+            expected = 2L,
+            actual = repo.count(),
+        )
+        assertEquals(
+            expected = PaginationResult(
+                page = 0,
+                size = 1,
+                results = listOf(element = 8),
+                objectsNumber = 2L,
+            ),
+            actual = repo.get(
+                k = 1,
+                pagination = FirstPagePagination(size = 1),
+                reversed = true,
+            ),
         )
     }
 
@@ -345,18 +391,19 @@ class AutoRecacheRegressionTests {
         )
     }
 
-    /** R42. An append before the first refresh must preserve values stored before the cache was created. */
+    /** R42. A cold append retains earlier values in place and adds only the new ones. */
     @Test
-    fun R42ColdAppendKeepsPriorOccurrences() = runTest {
+    fun R42ColdAppendKeepsPriorValues() = runTest {
         val source = MapKeyValuesRepo<Int, Int>()
         val cache = MapKeyValueRepo<Int, List<Int>>()
+        source.add(toAdd = mapOf(pair = 1 to (6..7).toList()))
         val values = mapOf(
             pair = 1 to listOf(
                 7,
-                7,
+                8,
+                8,
             ),
         )
-        source.add(toAdd = values)
         val writer = AutoRecacheWriteKeyValuesRepo(
             originalRepo = source,
             scope = backgroundScope,
@@ -366,9 +413,43 @@ class AutoRecacheRegressionTests {
         writer.add(toAdd = values)
         runCurrent()
         assertEquals(
-            expected = List(size = 4) {
-                7
-            },
+            expected = (6..8).toList(),
+            actual = cache.get(k = 1),
+        )
+    }
+
+    /** A failed source reload must merge the append into the fallback once per distinct value. */
+    @Test
+    fun appendDeduplicatesWhenConfirmationFails() = runTest {
+        val data = MapKeyValuesRepo<Int, Int>()
+        data.set(toSet = mapOf(pair = 1 to (6..7).toList()))
+        val cache = MapKeyValueRepo(map = data.getAll().toMutableMap())
+        val source = object : KeyValuesRepo<Int, Int> by data {
+            /** Allow the write to succeed but prevent a readback of its final list. */
+            override suspend fun getAll(
+                k: Int,
+                reversed: Boolean,
+            ): List<Int> = error(message = "Offline")
+        }
+        val writer = AutoRecacheWriteKeyValuesRepo(
+            originalRepo = source,
+            scope = backgroundScope,
+            kvCache = cache,
+            observeChanges = false,
+        )
+
+        writer.add(
+            toAdd = mapOf(
+                pair = 1 to listOf(
+                    7,
+                    8,
+                    8,
+                ),
+            ),
+        )
+
+        assertEquals(
+            expected = (6..8).toList(),
             actual = cache.get(k = 1),
         )
     }

@@ -21,4 +21,10 @@ class KeyValueFromKeyValuesContractTests : KeyValueRepoTests<List<String>>() {
         text,
         "tail"
     )
+
+    /** The underlying one-to-many repository stores only the first copy of each element. */
+    override fun stored(
+        key: String,
+        input: List<String>
+    ): List<String> = input.distinct()
 }

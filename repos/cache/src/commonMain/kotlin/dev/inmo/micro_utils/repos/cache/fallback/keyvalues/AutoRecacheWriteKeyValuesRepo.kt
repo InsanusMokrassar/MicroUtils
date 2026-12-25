@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.Flow
  *
  * @param originalRepo Handles list mutations and may also expose reads for reconciliation.
  * @param scope Owns the optional subscriptions and batch refresh worker.
- * @param fallback Holds one ordered list per key, preserving repeated values.
+ * @param fallback Holds one ordered list of distinct values per key.
  * @param observeChanges Enable subscriptions for readable sources. A combined wrapper can supply its own.
  */
 @Deprecated(message = "$PARTIAL_KVS_CACHE_WARNING Use AutoRecacheKeyValuesRepo with a KeyValuesRepo.")
@@ -55,11 +55,11 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> internal construc
     override val onListAssigned
         get() = originalRepo.onListAssigned
 
-    /** Removed key-value occurrences reported by the source. */
+    /** Removed key-value pairs reported by the source. */
     override val onValueRemoved: Flow<Pair<Id, RegisteredObject>>
         get() = originalRepo.onValueRemoved
 
-    /** Added key-value occurrences reported by the source, including repeats. */
+    /** Forward additions and replacement values reported by the source. */
     override val onNewValue: Flow<Pair<Id, RegisteredObject>>
         get() = originalRepo.onNewValue
     /** Source notifications identifying keys whose entire lists were cleared. */
@@ -104,7 +104,7 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> internal construc
         fallback.evict(key = k)
     }
 
-    /** Remove the requested occurrences from all affected lists in one cache batch. */
+    /** Remove the requested values from all affected lists in one cache batch. */
     override suspend fun remove(toRemove: Map<Id, List<RegisteredObject>>) {
         originalRepo.remove(toRemove)
         fallback.writeBatch(keys = toRemove.keys) {
@@ -130,12 +130,12 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> internal construc
         }
     }
 
-    /** Store replacements and evict empty lists together after a successful source write. */
+    /** Store distinct values in first-seen order and evict empty lists after a successful write. */
     override suspend fun set(toSet: Map<Id, List<RegisteredObject>>) {
         originalRepo.set(toSet = toSet)
         fallback.writeBatch(keys = toSet.keys) {
             kvCache.updateCachedLists(keys = toSet.keys) { key ->
-                toSet.getValue(key = key).toList()
+                toSet.getValue(key = key)
             }
         }
     }
@@ -143,8 +143,8 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> internal construc
     /**
      * Append outside the fallback lock, then update all affected lists in one cache batch.
      * For a write-only source, read and extend the current fallback list under the same lock.
-     * For a readable source, prefer a fresh list, falling back to the pre-write list plus
-     * the requested occurrences if reloading fails. Cancellation propagates.
+     * For a readable source, prefer a fresh list. If reloading fails, append only new values
+     * to the pre-write list in first-seen order. Cancellation propagates.
      */
     override suspend fun add(toAdd: Map<Id, List<RegisteredObject>>) {
         val updates = toAdd.filterValues {

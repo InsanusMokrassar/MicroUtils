@@ -6,15 +6,15 @@
   * `KeyValuesRepo`:
     * Use `removeWithValue(v)` to remove all occurrences of `v` while keeping other values. `clearWithValue(v)` now deletes every key containing `v` and all its values.
     * Implement or delegate `clearWithValue(v)` in any `KeyValuesRepo` class that relied on the removed default implementation, then recompile it. On the JVM, calling this method on an old build of that class can throw `AbstractMethodError`.
-    * Treat values as ordered lists. `add` preserves duplicates, `set` replaces the entire list and `count` includes every occurrence.
-    * Check custom `UNIQUE(key, value)` constraints before upgrading. A duplicate insert can fail after `ExposedKeyValuesRepo.set` has already cleared the affected keys.
+    * Store each value once per key. Pass lists with repeated values to `add` and `set` as before. The first occurrence determines the position, and `add` leaves existing values in place.
+    * Count and page distinct key-value pairs. Existing duplicate rows remain in storage until removed or replaced.
     * Process every list for a repeated key in batch `add` and `remove` calls. Previously only the last list took effect.
     * Remove all matching occurrences with `remove`. Removing the last value or calling `set(key, emptyList())` deletes the key.
   * `CRUD`:
     * Apply batch `update` entries in order. Return only the final object per updated ID and emit it once via `updatedObjectsFlow`.
     * Move shared validation in `MapCRUDRepo` subclasses to `updateObject`. Batch updates skip missing IDs and bypass overrides of `update(id, value)`.
   * `Adapters`:
-    * Handle `null` for missing keys in `ReadKeyValueFromKeyValuesRepo.get`. Lookups by list now match both order and duplicate counts.
+    * Handle `null` for missing keys in `ReadKeyValueFromKeyValuesRepo.get`. Lookups match the entire stored list in order.
     * Expect one KV assignment per list in `asKeyValueRepo()` when the source supports whole-list notifications. Observe the original KVs flows for individual occurrences.
     * Count individual values in `ReadKeyValuesFromKeyValueRepo.count()`. Use `keys(pagination).objectsNumber` for the key count.
   * `Cache`:
@@ -28,7 +28,7 @@
 
 * `Repos`:
   * `Common`:
-    * Preserve list order and duplicates in `KeyValuesRepo.add` and `set`. Count each occurrence and return each matching key once.
+    * Ignore duplicate inputs to `KeyValuesRepo.add` and `set` per key. Emit no additions or snapshots for an append that adds nothing.
     * Process every list supplied for the same key in batch `add` and `remove` calls.
     * Remove all matching occurrences with `remove` and `removeWithValue`. Delete the key after removing the last value or calling `set(key, emptyList())`.
     * Delete matching keys and all associated values in `clearWithValue`.
@@ -38,7 +38,7 @@
     * Count individual values in `ReadKeyValuesFromKeyValueRepo` and report only actual additions and removals in `KeyValuesFromKeyValueRepo`.
     * Convert replacement lists before writing them in `KeyValuesFromKeyValueRepo.set` so a stale cache cannot prepend the previous values.
     * Allow `onDataCleared` collectors to write through the same `asKeyValuesRepo()` adapter during a batch clear.
-    * Match lists by order and multiplicity and return `null` for missing keys in `ReadKeyValueFromKeyValuesRepo`.
+    * Match complete lists in order and return `null` for missing keys in `ReadKeyValueFromKeyValuesRepo`.
     * Add optional `KeyValuesChanges` notifications for completed list writes. Preserve equal assignments and report only existing keys once in `KeyValueFromKeyValuesRepo.unset`.
   * `InMemory`:
     * Prevent `MapCRUDRepo` from blocking when reading pages with a single read permit.
@@ -46,6 +46,7 @@
     * Use the same key order for key and value pages in `MapKeyValueRepo` and emit one removal per deleted key, including keys mapped to `null`.
     * Preserve the access order of the backing map when reading key, filtered key and value pages in `MapKeyValueRepo`.
     * Return independent list snapshots from `MapKeyValuesRepo` and preserve pagination metadata for missing keys.
+    * Preserve changes to set iteration order in `MapKeyValueRepo.set` when using `asKeyValuesRepo()` on JS, Wasm and Native.
   * `JVM`:
     * Skip self-copies in `FileKeyValueRepo` and restrict matching by file to the repository directory.
     * Match direct subdirectories by value in `FileKeyValueRepo`, remove empty ones with `unsetWithValues` and report deleted directories in `clear`.
@@ -53,7 +54,7 @@
     * Sort files before pagination and report each deletion once, including while `WatchService` is active.
     * Keep watching successive file changes and close the watcher on cancellation.
   * `Exposed`:
-    * Preserve duplicate rows in `KeyValuesRepo` and report each removed occurrence, including when replacing a list.
+    * Skip existing pairs on append and report each removed pair once, including when deleting legacy duplicates.
     * Emit `onDataCleared` when removing the last occurrence of a key, including empty replacements in `AbstractExposedKeyValuesRepo`.
     * Report committed list changes in `onListsChanged`, including deletions that survive a failed replacement.
     * Reverse values within each key in `get` and `getAll`.
@@ -62,7 +63,7 @@
     * Track SQLite table versions by database and table name when `StandardSQLHelper` or the SQL version factories use `SharedPreferences`.
     * Migrate each legacy table-only key to the first database that already contains the table. Leave the key untouched when opening an empty database.
     * Roll back the entire `OneToManyAndroidRepo.set` transaction on insertion failure and publish changes only after commit.
-    * Page values in insertion order or reverse order and compute key page totals from distinct matching keys.
+    * Page distinct values in first insertion order or reverse order and compute key page totals from distinct matching keys.
     * Decode keys correctly in `removeWithValue` and preserve total counts on empty CRUD pages.
     * Invalidate the `KeyValueStore` cache after clearing `SharedPreferences` and fix reverse pagination for filtered keys.
   * `Cache`:
@@ -70,7 +71,7 @@
     * Clear both stored entries and queued keys in `SimpleKVCache.clear`.
     * Distinguish partially populated caches from complete snapshots in `Full` repositories.
     * Use the same cache order for every page in `Full` repositories, including the first request.
-    * Preserve list order and duplicates across replacements, reverse reads and removals in cached repositories.
+    * Keep distinct values in first-seen order across replacements, reverse reads and removals in cached repositories.
     * Delegate `clearWithValue` to the source in `Full` and `DirectFull` so stale fallback reads cannot select keys for deletion.
     * Fix bulk deletion and preserve empty page metadata in `Full` and `DirectFull` repositories.
     * Evict stale entries after successful lookups of missing records in `AutoRecache` and retain complete fallback lists after partial reads.
@@ -91,7 +92,7 @@
     * Propagate HTTP errors from `get` and `getById` and return `null` for HTTP 204.
     * Include the repository `subpart` in WebSocket subscription URLs.
   * `Tests`:
-    * Split shared CRUD, KV and KVs tests into read and write scenarios. Check successful operations, missing data, empty batches, duplicate values, pagination and change events.
+    * Split shared CRUD, KV and KVs tests into read and write scenarios. Check successful operations, missing data, empty batches, repeated inputs, pagination and change events.
     * Run the shared contracts against maps, adapters, caches, files, Exposed, Android storage and Ktor clients.
     * Test version storage and migration retries after failed creation or updates.
     * Add regression tests for repository contracts, adapters, file events, SQLite transactions, caches and Ktor transport.

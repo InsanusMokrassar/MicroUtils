@@ -172,7 +172,7 @@ class ReadKeyValuesRepoTests(
         )
     }
 
-    /** Repeated values count separately and an absent key contributes zero. */
+    /** Repeated values count once per key and an absent key contributes zero. */
     suspend fun countsValuesByKey() {
         seed(
             mapOf(
@@ -185,7 +185,7 @@ class ReadKeyValuesRepoTests(
             )
         )
         assertEquals(
-            expected = 3L,
+            expected = 2L,
             actual = repo.count(k = "first")
         )
         assertEquals(
@@ -204,7 +204,16 @@ class ReadKeyValuesRepoTests(
             expected = 0L,
             actual = repo.count()
         )
-        seed(entries)
+        seed(
+            mapOf(
+                "first" to listOf(
+                    "one",
+                    "two",
+                    "one"
+                ),
+                "second" to listOf(element = "one")
+            )
+        )
         assertEquals(
             expected = 3L,
             actual = repo.count()

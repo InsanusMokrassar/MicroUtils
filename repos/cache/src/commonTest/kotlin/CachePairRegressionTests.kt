@@ -1,3 +1,4 @@
+import dev.inmo.micro_utils.pagination.FirstPagePagination
 import dev.inmo.micro_utils.repos.KeyValuesRepo
 import dev.inmo.micro_utils.repos.MapKeyValuesRepo
 import dev.inmo.micro_utils.repos.MapWriteKeyValuesRepo
@@ -11,6 +12,8 @@ import dev.inmo.micro_utils.repos.cache.full.FullWriteKeyValuesCacheRepo
 import dev.inmo.micro_utils.repos.cache.full.direct.DirectFullKeyValuesCacheRepo
 import dev.inmo.micro_utils.repos.cache.full.direct.DirectFullWriteKeyValuesCacheRepo
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -18,17 +21,18 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
-/** Check list order and multiplicity after writes and event delivery across cache implementations. */
+/** Check value order and uniqueness per key after writes and event delivery across caches. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class CachePairRegressionTests {
-    /** Seed repeated values directly, then compare storage, raw cache entries and public reads after each write. */
+    /** Compare storage, raw cache entries and public reads after repeated inputs and writes. */
     private suspend fun TestScope.checkPairs(
         wrap: (KeyValuesRepo<Int, Int>, SimpleKVCache<Int, List<Int>>) -> WriteKeyValuesRepo<Int, Int>,
     ) {
         val repeated = listOf(
             7,
-            7,
             8,
+            8,
+            7,
         )
         val source = MapKeyValuesRepo(
             map = mutableMapOf(
@@ -71,6 +75,47 @@ class CachePairRegressionTests {
             }
         }
 
+        for (key in 1..2) {
+            checkKey(
+                key = key,
+                values = (7..8).toList(),
+            )
+        }
+
+        if (repo is KeyValuesRepo<Int, Int>) {
+            // A persisted entry from before per-key uniqueness can still contain repeated values.
+            cache.set(toSet = mapOf(pair = 1 to repeated))
+            assertEquals(
+                expected = (7..8).toList(),
+                actual = repo.getAll(k = 1),
+            )
+            assertEquals(
+                expected = 2L,
+                actual = repo.count(k = 1),
+            )
+            assertEquals(
+                expected = 6L,
+                actual = repo.count(),
+            )
+            val page = repo.get(
+                k = 1,
+                pagination = FirstPagePagination(size = 1),
+                reversed = true,
+            )
+            assertEquals(
+                expected = listOf(element = 8),
+                actual = page.results,
+            )
+            assertEquals(
+                expected = 2L,
+                actual = page.objectsNumber,
+            )
+            assertEquals(
+                expected = source.getAll(reverseLists = true),
+                actual = repo.getAll(reverseLists = true),
+            )
+        }
+
         repeat(times = 2) {
             repo.add(toAdd = mapOf(pair = 4 to listOf(element = 9)))
         }
@@ -80,19 +125,13 @@ class CachePairRegressionTests {
         repo.add(toAdd = mapOf(pair = 4 to twice))
         checkKey(
             key = 4,
-            values = listOf(
-                8,
-                9,
-                9,
-                10,
-                10,
-            ),
+            values = (8..10).toList(),
         )
 
         repo.set(toSet = mapOf(pair = 4 to twice))
         checkKey(
             key = 4,
-            values = twice,
+            values = listOf(element = 10),
         )
         repo.set(toSet = mapOf(pair = 4 to emptyList()))
         checkKey(
@@ -100,6 +139,7 @@ class CachePairRegressionTests {
             values = emptyList(),
         )
 
+        cache.set(toSet = mapOf(pair = 1 to repeated))
         repo.remove(toRemove = mapOf(pair = 1 to listOf(element = 7)))
         checkKey(
             key = 1,
@@ -122,7 +162,7 @@ class CachePairRegressionTests {
         )
     }
 
-    /** A pure writer cannot supply a fresh list. Mirror successful calls, including calls before subscription. */
+    /** Mirror successful writes and forward equal replacements, but skip duplicate-only appends. */
     private suspend fun TestScope.checkWriter(
         wrap: (WriteKeyValuesRepo<Int, Int>, SimpleKVCache<Int, List<Int>>) -> WriteKeyValuesRepo<Int, Int>,
     ) {
@@ -140,24 +180,49 @@ class CachePairRegressionTests {
         val values = mapOf(
             pair = 1 to listOf(
                 7,
-                7,
                 8,
+                7,
             ),
         )
+        val initial = mapOf(pair = 1 to (7..8).toList())
         repo.set(toSet = values)
         runCurrent()
         assertEquals(
-            expected = values,
+            expected = initial,
             actual = cache.getAll(),
         )
+
+        val changes = mutableListOf<Map<Int, List<Int>?>>()
+        checkNotNull(value = repo.onListsChanged).onEach {
+            changes.add(element = it)
+        }.launchIn(scope = backgroundScope)
+        runCurrent()
 
         repo.add(toAdd = values)
         repo.set(toSet = values)
         repo.add(toAdd = values)
+        repo.add(
+            toAdd = mapOf(
+                pair = 1 to listOf(
+                    8,
+                    6,
+                    7,
+                    6,
+                ),
+            ),
+        )
         runCurrent()
+        val appended = initial.getValue(key = 1) + 6
         assertEquals(
-            expected = values.getValue(key = 1) + values.getValue(key = 1),
+            expected = appended,
             actual = cache.get(k = 1),
+        )
+        assertEquals(
+            expected = listOf<Map<Int, List<Int>?>>(
+                initial,
+                mapOf(pair = 1 to appended),
+            ),
+            actual = changes,
         )
 
         assertFailsWith<IllegalStateException> {
@@ -175,7 +240,7 @@ class CachePairRegressionTests {
         runCurrent()
         assertEquals(
             expected = listOf(
-                7,
+                6,
                 7,
             ),
             actual = cache.get(k = 1),
@@ -228,7 +293,7 @@ class CachePairRegressionTests {
 
     /** Verify full-cache writes, including reads of keys deleted by an empty replacement. */
     @Test
-    fun R42FullCacheMirrorsRepeatedValues() = runTest {
+    fun R42FullCacheKeepsValuesUnique() = runTest {
         checkPairs { source, cache ->
             FullKeyValuesCacheRepo(
                 kvsRepo = source,
@@ -240,7 +305,7 @@ class CachePairRegressionTests {
 
     /** Verify direct reads after each synchronous cache mutation. */
     @Test
-    fun R42DirectFullCacheMirrorsRepeatedValues() = runTest {
+    fun R42DirectFullCacheKeepsValuesUnique() = runTest {
         checkPairs { source, cache ->
             DirectFullKeyValuesCacheRepo(
                 kvsRepo = source,
@@ -252,7 +317,7 @@ class CachePairRegressionTests {
 
     /** Verify the full write-only cache after source notifications have been delivered. */
     @Test
-    fun R42FullWriterMirrorsRepeatedValues() = runTest {
+    fun R42FullWriterKeepsValuesUnique() = runTest {
         checkPairs { source, cache ->
             FullWriteKeyValuesCacheRepo(
                 parentRepo = source,
@@ -264,7 +329,7 @@ class CachePairRegressionTests {
 
     /** Verify the direct write-only cache after source notifications have been delivered. */
     @Test
-    fun R42DirectFullWriterMirrorsRepeatedValues() = runTest {
+    fun R42DirectFullWriterKeepsValuesUnique() = runTest {
         checkPairs { source, cache ->
             DirectFullWriteKeyValuesCacheRepo(
                 parentRepo = source,
@@ -276,7 +341,7 @@ class CachePairRegressionTests {
 
     /** Verify a bounded cache after events for each warmed key. */
     @Test
-    fun R42BoundedCacheMirrorsRepeatedValues() = runTest {
+    fun R42BoundedCacheKeepsValuesUnique() = runTest {
         checkPairs { source, cache ->
             KeyValuesCacheRepo(
                 parentRepo = source,
@@ -288,7 +353,7 @@ class CachePairRegressionTests {
 
     /** Verify that immediate fallback updates and source notifications agree before the next refresh. */
     @Test
-    fun R42FallbackCacheMirrorsRepeatedValues() = runTest {
+    fun R42FallbackCacheKeepsValuesUnique() = runTest {
         checkPairs { source, cache ->
             AutoRecacheKeyValuesRepo(
                 kvsRepo = source,

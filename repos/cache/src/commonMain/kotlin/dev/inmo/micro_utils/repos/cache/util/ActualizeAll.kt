@@ -158,7 +158,7 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAll(
     }
 }
 
-/** Refresh this cache from [parentRepo], retaining list order and repeated values for each key. */
+/** Refresh this cache from [parentRepo], retaining the order of distinct values under each key. */
 suspend inline fun <K, V> KeyValueRepo<K, List<V>>.actualizeAll(
     parentRepo: ReadKeyValuesRepo<K, V>,
     locker: SmartRWLocker? = null,

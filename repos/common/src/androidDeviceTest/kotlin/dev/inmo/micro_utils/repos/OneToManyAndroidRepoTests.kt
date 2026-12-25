@@ -5,7 +5,7 @@ import dev.inmo.micro_utils.repos.onetomany.OneToManyAndroidRepo
 import kotlinx.serialization.builtins.serializer
 import org.junit.Rule
 
-/** Runs the ordered list contracts through the SQLite repository's JSON factory. */
+/** Runs the ordered, distinct value contracts through the SQLite repository's JSON factory. */
 class OneToManyAndroidRepoTests : CommonKeyValuesRepoTests() {
     /** Empty database owned by this test case. */
     @get:Rule
@@ -17,7 +17,7 @@ class OneToManyAndroidRepoTests : CommonKeyValuesRepoTests() {
     /** Exercise replacement and ordering with short lists in this fixture. */
     override val testValuesPerKey = testSequencesSize
 
-    /** Store each occurrence as its own SQLite row using the public serializers. */
+    /** Stores each distinct pair as one SQLite row using the public serializers. */
     override val repoCreator: suspend () -> KeyValuesRepo<String, String> = {
         OneToManyAndroidRepo(
             tableName = "pairs",

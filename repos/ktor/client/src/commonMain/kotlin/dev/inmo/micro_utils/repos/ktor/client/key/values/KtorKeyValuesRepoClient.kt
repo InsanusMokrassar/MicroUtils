@@ -14,8 +14,8 @@ import kotlinx.serialization.*
 
 /**
  * Combines a reader and a writer through [DelegateBasedKeyValuesRepo]. The HTTP factories
- * read lists in pages and send list mutations as complete requests, preserving input order
- * and duplicate values in each submitted list.
+ * read lists in pages and send each list mutation in one request. The server keeps the
+ * first occurrence of each value per key in the supplied order.
  *
  * @param readDelegate Supplies pages, membership tests and counts for the stored lists.
  * @param writeDelegate Applies list changes and exposes addition, removal and clear events.

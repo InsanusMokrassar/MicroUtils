@@ -19,7 +19,7 @@ import kotlin.test.assertEquals
 /** Check raw cache entries after direct source writes, before any read can repair a stale entry. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class KeyValuesCacheNotificationTests {
-    /** Verify notifications without manual invalidation, polling or advancing the periodic refresh timer. */
+    /** Refresh changed keys only. A repeated append of an existing value produces no notification. */
     private suspend fun TestScope.checkExternalWrites(
         wrap: (KeyValuesRepo<Int, Int>, MapKeyValueRepo<Int, List<Int>>) -> KeyValuesRepo<Int, Int>,
     ) {
@@ -51,14 +51,17 @@ class KeyValuesCacheNotificationTests {
         val initialSnapshots = snapshots
 
         /** Compare the raw cache before checking the wrapper's public result. */
-        suspend fun checkCache(key: Int) {
+        suspend fun checkCache(
+            key: Int,
+            changed: Boolean = true,
+        ) {
             runCurrent()
             assertEquals(
                 expected = initialSnapshots,
                 actual = snapshots,
             )
             assertEquals(
-                expected = setOf(element = key),
+                expected = if (changed) setOf(element = key) else emptySet(),
                 actual = reads.toSet(),
             )
             assertEquals(
@@ -82,7 +85,10 @@ class KeyValuesCacheNotificationTests {
         data.add(toAdd = mapOf(pair = 1 to repeated))
         checkCache(key = 1)
         data.add(toAdd = mapOf(pair = 1 to listOf(element = 7)))
-        checkCache(key = 1)
+        checkCache(
+            key = 1,
+            changed = false,
+        )
         data.remove(toRemove = mapOf(pair = 1 to listOf(element = 7)))
         checkCache(key = 1)
         data.set(toSet = mapOf(pair = 1 to repeated.reversed()))
@@ -208,7 +214,7 @@ class KeyValuesCacheNotificationTests {
         }
     }
 
-    /** A synchronous source can emit multiple values before a wrapper releases the cache write lock. */
+    /** Replayed synchronous notifications must not block the write or duplicate a stored value. */
     @Test
     fun unbufferedBatchCompletesUnderWriteLock() = runTest {
         val data = MapKeyValuesRepo<Int, Int>()
@@ -217,12 +223,14 @@ class KeyValuesCacheNotificationTests {
             /** No buffer is available to release a blocked collector. */
             override val onNewValue = changes
 
-            /** Publish one notification per occurrence before returning from the write. */
+            /** Simulate a source replaying each notification while its write is still in progress. */
             override suspend fun add(toAdd: Map<Int, List<Int>>) {
                 data.add(toAdd = toAdd)
                 toAdd.forEach { (key, values) ->
-                    values.forEach {
-                        changes.emit(value = key to it)
+                    values.forEach { value ->
+                        repeat(times = 100) {
+                            changes.emit(value = key to value)
+                        }
                     }
                 }
             }
@@ -234,11 +242,7 @@ class KeyValuesCacheNotificationTests {
             skipStartInvalidate = true,
         )
         runCurrent()
-        val batch = mapOf(
-            pair = 1 to List(size = 100) {
-                7
-            },
-        )
+        val batch = mapOf(pair = 1 to listOf(element = 7))
         withTimeout(timeMillis = 1_000L) {
             repo.add(toAdd = batch)
         }

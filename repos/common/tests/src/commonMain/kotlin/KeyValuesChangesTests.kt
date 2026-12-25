@@ -35,10 +35,11 @@ class KeyValuesChangesTests(
             "x",
             "x"
         )
+        val stored = listOf(element = "x")
         val retained = listOf(element = "y")
-        val initial = mapOf(pair = "first" to repeated)
-        val appended = mapOf(pair = "first" to repeated + retained)
-        val other = mapOf(pair = "second" to repeated)
+        val initial = mapOf(pair = "first" to stored)
+        val appended = mapOf(pair = "first" to stored + retained)
+        val other = mapOf(pair = "second" to stored)
 
         changes.onListsChanged.checkEvents(
             expected = listOf(
@@ -55,20 +56,30 @@ class KeyValuesChangesTests(
         ) {
             changes.onListAssigned.checkEvents(
                 expected = listOf(
-                    "first" to repeated,
-                    "first" to repeated,
-                    "first" to repeated + retained,
-                    "second" to repeated,
+                    "first" to stored,
+                    "first" to stored,
+                    "first" to stored + retained,
+                    "second" to stored,
                     "first" to retained
                 )
             ) {
-                writer.set(toSet = initial)
+                writer.set(
+                    k = "first",
+                    v = repeated
+                )
                 writer.set(toSet = initial)
                 writer.add(
                     k = "first",
-                    v = retained
+                    v = repeated
                 )
-                writer.add(toAdd = other)
+                writer.add(
+                    k = "first",
+                    v = repeated + retained + retained
+                )
+                writer.add(
+                    k = "second",
+                    v = repeated
+                )
                 writer.removeWithValue(v = "x")
                 writer.removeWithValue(v = "x")
 

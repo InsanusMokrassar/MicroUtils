@@ -31,7 +31,7 @@ class KtorWriteKeyValuesRepoClient<Key : Any, Value : Any>(
     private val baseUrl: String,
     private val httpClient: HttpClient,
     private val contentType: ContentType,
-    /** New occurrences reported by the configured source, including repeated pairs. */
+    /** Each newly appended or assigned pair reported by the configured source. */
     override val onNewValue: Flow<Pair<Key, Value>>,
     /** Individual removals reported by the event source. The client performs no local matching. */
     override val onValueRemoved: Flow<Pair<Key, Value>>,
@@ -42,7 +42,7 @@ class KtorWriteKeyValuesRepoClient<Key : Any, Value : Any>(
     private val keyToValuesMapTypeInfo: TypeInfo
 ) : WriteKeyValuesRepo<Key, Value> {
 
-    /** Posts [toAdd] as a map of ordered lists so each occurrence can be appended on the server. */
+    /** Posts [toAdd] in order. The server skips values already present under each key. */
     @OptIn(InternalAPI::class)
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         httpClient.post(

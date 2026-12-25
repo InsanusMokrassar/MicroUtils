@@ -144,10 +144,17 @@ class WriteMapKeyValueRepo<Key, Value>(
      */
     constructor(map: MutableMap<Key, Value> = mutableMapOf()) : this(map, SmartRWLocker())
 
-    /** Merges [toSet] with a single map update, then emits the supplied pairs after unlocking. */
+    /**
+     * Assigns each value under one write lock and publishes the batch after unlocking.
+     * Some platforms skip equal values in `putAll`, losing changes to a set's iteration order.
+     */
     override suspend fun set(toSet: Map<Key, Value>) {
         if (toSet.isEmpty()) return
-        locker.withWriteLock { map.putAll(toSet) }
+        locker.withWriteLock {
+            for ((key, value) in toSet) {
+                map[key] = value
+            }
+        }
         toSet.forEach { (k, v) -> _onNewValue.emit(k to v) }
     }
 

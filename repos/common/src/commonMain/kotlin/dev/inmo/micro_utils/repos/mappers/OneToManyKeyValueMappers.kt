@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.map
 
 /**
  * Converts query keys and filters, then maps each result from [to] individually. The
- * delegate determines list order, duplicate counts and page boundaries.
+ * delegate determines list order and page boundaries. Conversions must preserve distinct keys and values.
  *
  * @param to Repository holding the original lists.
  * @param mapper Converts keys and individual list elements in both directions.
@@ -64,7 +64,7 @@ open class MapperReadKeyValuesRepo<FromKey, FromValue, ToKey, ToValue>(
     /** Converts both the key and the element before testing membership. */
     override suspend fun contains(k: FromKey, v: FromValue): Boolean = to.contains(k.toOutKey(), v.toOutValue())
 
-    /** Uses the delegate's total number of occurrences without reading the lists. */
+    /** Uses the delegate's total number of distinct pairs without reading the lists. */
     override suspend fun count(): Long = to.count()
     /** Asks the delegate for the length of the list under the converted key. */
     override suspend fun count(k: FromKey): Long = to.count(k.toOutKey())
@@ -97,7 +97,7 @@ inline fun <reified FromKey, reified FromValue, reified ToKey, reified ToValue> 
 
 /**
  * Converts each key and each list element before passing the batch to [to]. Conversions
- * retain list order and repeated elements. Distinct keys must stay distinct because each
+ * retain list order. The delegate ignores repeated values. Distinct keys must stay distinct because each
  * batch is rebuilt as a map. Events are converted back as they are collected.
  *
  * @param to Repository handling all changes and supplying the notification flows.
@@ -123,7 +123,7 @@ open class MapperWriteKeyValuesRepo<FromKey, FromValue, ToKey, ToValue>(
         }
     }
 
-    /** Converts the key and element of every addition event, including repeated occurrences. */
+    /** Converts the key and element of each addition event. */
     override val onNewValue: Flow<Pair<FromKey, FromValue>> = to.onNewValue.map { (k, v) ->
         k.toInnerKey() to v.toInnerValue()
     }

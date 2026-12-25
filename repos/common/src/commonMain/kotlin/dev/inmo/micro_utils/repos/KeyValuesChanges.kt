@@ -5,14 +5,15 @@ import kotlinx.coroutines.flow.transform
 
 /**
  * Optional whole-list notifications for [WriteKeyValuesRepo] implementations.
- * Delegates can forward this stream alongside the individual occurrence events.
+ * Delegates can forward this stream alongside the individual pair events.
  */
 interface KeyValuesChanges<Key, Value> {
     /**
      * Reports snapshots of the lists affected by a completed write, once per assigned key,
-     * in write order. A null entry means that the key was removed. A repeated assignment
-     * still produces an event, while removing a missing key produces none. If a write
-     * completes only in part, report the committed changes. Treat the snapshots as read-only.
+     * in write order. Each list contains distinct values in stored order. A null entry means
+     * that the key was removed. Repeating an assignment produces an event. Appending only
+     * existing values and removing a missing key produce none. If a write completes only in
+     * part, report the committed changes. Treat the snapshots as read-only.
      *
      * The default null flow indicates a source without ordered snapshots. Sources that
      * already receive assignments and deletions separately can supply [onListAssigned].

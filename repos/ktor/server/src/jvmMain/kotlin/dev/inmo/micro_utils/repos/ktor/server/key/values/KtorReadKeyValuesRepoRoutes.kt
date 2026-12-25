@@ -24,7 +24,7 @@ import kotlinx.serialization.*
  *
  * The presence of `value` selects filtered keys or pair membership even if [valueDeserializer]
  * decodes the parameter to null. Count uses the supplied key when [keyDeserializer] returns
- * a non-null key and otherwise returns the total number of value occurrences.
+ * a non-null key and otherwise returns the total number of distinct key-value pairs.
  */
 @OptIn(InternalAPI::class)
 inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (

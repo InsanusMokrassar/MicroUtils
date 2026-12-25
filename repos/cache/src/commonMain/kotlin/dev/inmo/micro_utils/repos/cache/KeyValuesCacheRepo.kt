@@ -19,7 +19,7 @@ import kotlinx.coroutines.Dispatchers
  * and whole-repository reads because the cache can hold a subset of the keys.
  *
  * @param parentRepo Supplies the original list order and answers cache misses.
- * @param kvCache Retains lists in forward order, including repeated values.
+ * @param kvCache Retains lists in forward order. Reads keep the first copy of each value.
  * @param locker Coordinates cache access with other readers and writers.
  */
 open class ReadKeyValuesCacheRepo<Key,Value>(
@@ -34,12 +34,12 @@ open class ReadKeyValuesCacheRepo<Key,Value>(
         )
     }
     /**
-     * Cache a non-empty source list on a miss. Reverse only the returned list so later reads
-     * retain the source order. An empty result leaves the key absent from the cache.
+     * Cache a non-empty source list on a miss. Deduplicate preloaded entries before reversing
+     * the result so later reads retain the source order.
      */
     override suspend fun getAll(k: Key, reversed: Boolean): List<Value> {
         val values = locker.withReadAcquire {
-            kvCache.get(k)
+            kvCache.get(k = k)?.distinct()
         } ?: parentRepo.getAll(k).also {
             if (it.isEmpty()) return it
 

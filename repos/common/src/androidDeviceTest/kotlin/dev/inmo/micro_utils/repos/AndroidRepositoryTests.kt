@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
 import android.database.Cursor
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteException
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.inmo.micro_utils.pagination.FirstPagePagination
@@ -514,27 +515,32 @@ class AndroidRepositoryTests {
         )
     }
 
-    /** Insert two equal rows directly to test reads independently of the writer. */
+    /** Reproduce legacy rows with a sibling between two occurrences of the same pair. */
     private fun StandardSQLHelper.insertDuplicateRows() {
         sqlOpenHelper.writableDatabase.execSQL(
-            """INSERT INTO pairs(id, value) VALUES ('"a"', '"x"'), ('"a"', '"x"')"""
+            """INSERT INTO pairs(id, value) VALUES ('"a"', '"x"'), ('"a"', '"y"'), ('"a"', '"x"')"""
         )
     }
 
-    /** Duplicate rows must contribute to both totals and remain reachable on separate pages. */
+    /** Checks physical storage independently of the distinct values returned by repository reads. */
+    private fun StandardSQLHelper.pairRows() = DatabaseUtils.queryNumEntries(
+        sqlOpenHelper.readableDatabase,
+        "pairs"
+    )
+
+    /** Legacy rows count once per pair. Reverse pages use the first occurrence of each value. */
     @Test
-    fun R28_duplicateRowsRemainCountedAndReachable() = databaseTest { helper ->
+    fun R28_legacyDuplicatesCountOnceBeforePagingAndReversal() = databaseTest { helper ->
         val repo = helper.pairs()
-        val values = listOf(
-            "x",
-            "x"
-        )
         helper.insertDuplicateRows()
-        val both = FirstPagePagination(size = 2)
+        repo.add(
+            k = "b",
+            v = listOf(element = "x")
+        )
         val second = firstPageWithOneElementPagination.nextPage()
 
         assertEquals(
-            expected = 2L,
+            expected = 3L,
             actual = repo.count()
         )
         assertEquals(
@@ -542,13 +548,13 @@ class AndroidRepositoryTests {
             actual = repo.count(k = "a")
         )
         assertEquals(
-            expected = values.createPaginationResult(
-                pagination = both,
+            expected = listOf(element = "y").createPaginationResult(
+                pagination = second,
                 commonObjectsNumber = 2
             ),
             actual = repo.get(
                 k = "a",
-                pagination = both
+                pagination = second
             )
         )
         assertEquals(
@@ -558,7 +564,18 @@ class AndroidRepositoryTests {
             ),
             actual = repo.get(
                 k = "a",
-                pagination = second
+                pagination = second,
+                reversed = true
+            )
+        )
+        assertEquals(
+            expected = emptyList<String>().createPaginationResult(
+                pagination = second.nextPage(),
+                commonObjectsNumber = 2
+            ),
+            actual = repo.get(
+                k = "a",
+                pagination = second.nextPage()
             )
         )
     }
@@ -639,14 +656,19 @@ class AndroidRepositoryTests {
         )
     }
 
-    /** Adding or replacing a list stores and emits every occurrence in source order. */
+    /** Adds skip existing pairs. A replacement clears its key and publishes each new value once. */
     @Test
-    fun R42_addAndSetStoreEveryOccurrence() = databaseTest { helper ->
+    fun R42_addAndSetStoreAndEmitDistinctValuesPerKey() = databaseTest { helper ->
         val repo = helper.pairs()
         val inserted = mutableListOf<Pair<String, String>>()
-        val collector = record(
+        val cleared = mutableListOf<String>()
+        val additions = record(
             flow = repo.onNewValue,
             events = inserted
+        )
+        val replacements = record(
+            flow = repo.onDataCleared,
+            events = cleared
         )
 
         repo.add(
@@ -662,28 +684,38 @@ class AndroidRepositoryTests {
                 v = listOf(element = "x")
             )
         }
-        repo.set(
-            k = "c",
+        repo.add(
+            k = "a",
             v = listOf(
+                "z",
                 "x",
-                "y",
-                "x"
+                "z",
+                "y"
             )
         )
-        collector.cancelAndJoin()
+        repo.set(
+            k = "b",
+            v = listOf(
+                "y",
+                "x",
+                "y"
+            )
+        )
+        additions.cancelAndJoin()
+        replacements.cancelAndJoin()
 
+        assertEquals(
+            expected = 5L,
+            actual = helper.pairRows()
+        )
         assertEquals(
             expected = mapOf(
                 "a" to listOf(
                     "x",
-                    "x"
+                    "z",
+                    "y"
                 ),
                 "b" to listOf(
-                    "x",
-                    "x"
-                ),
-                "c" to listOf(
-                    "x",
                     "y",
                     "x"
                 )
@@ -691,20 +723,23 @@ class AndroidRepositoryTests {
             actual = repo.getAll()
         )
         assertEquals(
+            expected = listOf(element = "b"),
+            actual = cleared
+        )
+        assertEquals(
             expected = listOf(
                 "a" to "x",
-                "a" to "x",
                 "b" to "x",
-                "b" to "x",
-                "c" to "x",
-                "c" to "y",
-                "c" to "x"
+                "a" to "z",
+                "a" to "y",
+                "b" to "y",
+                "b" to "x"
             ),
             actual = inserted
         )
     }
 
-    /** Either removal path deletes all matches and drops the key after the last value. */
+    /** Both removal paths delete all legacy matches, emit one pair and drop an empty key. */
     @Test
     fun R42_removalsDeleteAllMatchesAndEmptyKeys() = databaseTest { helper ->
         val repo = helper.pairs()
@@ -718,25 +753,26 @@ class AndroidRepositoryTests {
                 flow = repo.onValueRemoved,
                 events = removed
             )
-            repo.add(
-                k = "a",
-                v = listOf(element = "y")
-            )
 
             if (allKeys) {
                 repo.removeWithValue(v = "x")
             } else {
                 repo.remove(
                     k = "a",
-                    v = listOf(element = "x")
+                    v = listOf(
+                        "x",
+                        "x"
+                    )
                 )
             }
             collector.cancelAndJoin()
             assertEquals(
-                expected = List(size = 2) {
-                    "a" to "x"
-                },
+                expected = listOf(element = "a" to "x"),
                 actual = removed
+            )
+            assertEquals(
+                expected = 1L,
+                actual = helper.pairRows()
             )
             assertEquals(
                 expected = listOf(element = "y"),

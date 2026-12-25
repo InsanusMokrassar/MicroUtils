@@ -20,11 +20,11 @@ class WriteKeyValuesRepoTests(
     private val repo: WriteKeyValuesRepo<String, String>,
     private val read: ReadKeyValuesRepo<String, String>
 ) {
-    /** R42. Repeated additions append in order and each occurrence occupies one position in a page. */
-    suspend fun R42AddPreservesRepeatedValuesAndCounts() {
+    /** R42. Ignore repeated values within and across appends before notifying or paging. */
+    suspend fun R42AddIgnoresRepeatedValues() {
         val initial = listOf(
-            "x",
             "y",
+            "x",
             "y"
         )
         val added = repo.onNewValue.recordDuring {
@@ -34,12 +34,24 @@ class WriteKeyValuesRepoTests(
             )
             repo.add(
                 k = "key",
-                v = listOf(element = "y")
+                v = listOf(
+                    "x",
+                    "z",
+                    "z"
+                )
+            )
+            repo.add(
+                k = "key",
+                v = initial
             )
         }
-        val expected = initial + "y"
+        val expected = listOf(
+            "y",
+            "x",
+            "z"
+        )
         assertEquals(
-            expected = expected.map {
+            expected = expected.sorted().map {
                 "key" to it
             },
             actual = added.sortedBy {
@@ -51,11 +63,11 @@ class WriteKeyValuesRepoTests(
             actual = read.getAll(k = "key")
         )
         assertEquals(
-            expected = 4L,
+            expected = 3L,
             actual = read.count(k = "key")
         )
         assertEquals(
-            expected = 4L,
+            expected = 3L,
             actual = read.count()
         )
 
@@ -65,7 +77,7 @@ class WriteKeyValuesRepoTests(
         )
         assertPage(
             pagination = second,
-            total = 4L,
+            total = 3L,
             expected = expected.reversed().drop(n = 2),
             actual = read.get(
                 k = "key",
@@ -106,8 +118,6 @@ class WriteKeyValuesRepoTests(
             expected = listOf(
                 "x",
                 "y",
-                "y",
-                "x",
                 "z"
             ),
             actual = read.getAll(k = "key")
@@ -132,28 +142,36 @@ class WriteKeyValuesRepoTests(
         assertFalse(actual = read.contains(k = "key"))
     }
 
-    /** R42. Replacing a list can change only its multiplicity. An empty replacement deletes the key. */
-    suspend fun R42SetPreservesRepeatedValuesAndEmptyDeletes() {
+    /** R42. Keep the first position of each replacement value. An empty replacement deletes the key. */
+    suspend fun R42SetKeepsFirstOccurrencesAndEmptyDeletes() {
         val initial = listOf(
             "x",
             "y"
         )
-        repo.set(
-            k = "key",
-            v = initial
+        val assigned = repo.onNewValue.recordDuring {
+            repo.set(
+                k = "key",
+                v = initial + initial
+            )
+        }
+        assertEquals(
+            expected = initial.map {
+                "key" to it
+            },
+            actual = assigned
         )
         for (values in listOf(
             initial + "y",
             initial + "x",
             initial,
-            initial.reversed()
+            initial.reversed() + initial
         )) {
             repo.set(
                 k = "key",
                 v = values
             )
             assertEquals(
-                expected = values,
+                expected = values.distinct(),
                 actual = read.getAll(k = "key")
             )
         }
@@ -165,8 +183,8 @@ class WriteKeyValuesRepoTests(
         assertFalse(actual = read.contains(k = "key"))
     }
 
-    /** R42. Remove every match, preserve repeated siblings and drop keys without remaining values. */
-    suspend fun R42RemoveAllOccurrencesAndKeepRepeatedSiblings() {
+    /** R42. Remove each matched pair once, preserve siblings and drop keys without remaining values. */
+    suspend fun R42RemoveReportsEachPairOnce() {
         val matches = listOf(
             "x",
             "x"
@@ -189,17 +207,18 @@ class WriteKeyValuesRepoTests(
             )
         }
         assertEquals(
-            expected = matches.map {
-                "first" to it
-            },
+            expected = listOf(element = "first" to "x"),
             actual = first
         )
         assertEquals(
-            expected = siblings,
+            expected = listOf(element = "y"),
             actual = read.getAll(k = "first")
         )
         assertEquals(
-            expected = siblings + matches,
+            expected = listOf(
+                "y",
+                "x"
+            ),
             actual = read.getAll(k = "second")
         )
         val removed = repo.onValueRemoved.recordDuring {
@@ -208,8 +227,6 @@ class WriteKeyValuesRepoTests(
         assertEquals(
             expected = listOf(
                 "second" to "x",
-                "second" to "x",
-                "third" to "x",
                 "third" to "x"
             ),
             actual = removed.sortedBy {
@@ -218,8 +235,8 @@ class WriteKeyValuesRepoTests(
         )
         assertEquals(
             expected = mapOf(
-                "first" to siblings,
-                "second" to siblings
+                "first" to listOf(element = "y"),
+                "second" to listOf(element = "y")
             ),
             actual = read.getAll()
         )
@@ -375,7 +392,6 @@ class WriteKeyValuesRepoTests(
                 "second" to listOf(element = "two"),
                 "third" to listOf(
                     "z",
-                    "a",
                     "a"
                 )
             ),

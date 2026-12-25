@@ -208,7 +208,7 @@ class CacheBatchTests {
         )
     }
 
-    /** Addition and removal events share one list batch that preserves repeated values. */
+    /** Addition and removal events share a batch with each new value listed once. */
     @Test
     fun fullCacheBatchesOrderedListsAndClears() = runTest {
         val source = MapKeyValuesRepo<Int, Int>()
@@ -228,7 +228,15 @@ class CacheBatchTests {
             skipStartInvalidate = true,
         )
 
-        source.add(toAdd = mapOf(pair = 1 to listOf(element = 7)))
+        source.add(
+            toAdd = mapOf(
+                pair = 1 to listOf(
+                    7,
+                    8,
+                    8,
+                ),
+            ),
+        )
         source.removeWithValue(v = 2)
         source.clear(k = 3)
         source.clear(k = 4)
@@ -240,10 +248,10 @@ class CacheBatchTests {
         )
     }
 
-    /** Remove every matching occurrence in one direct batch even when subscriptions are disabled. */
+    /** Remove matching values in one direct batch even when subscriptions are disabled. */
     @Suppress("DEPRECATION")
     @Test
-    fun fallbackRemovesAllOccurrencesAndBatchesSurvivors() = runTest {
+    fun fallbackRemovesMatchingValuesAndBatchesSurvivors() = runTest {
         val source = MapKeyValuesRepo<Int, Int>()
         val repeated = listOf(
             0,

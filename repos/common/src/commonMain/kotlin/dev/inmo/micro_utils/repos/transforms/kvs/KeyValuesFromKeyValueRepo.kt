@@ -21,9 +21,8 @@ import kotlinx.coroutines.flow.map
  * Conversion callbacks must not reenter a write on the same adapter.
  *
  * @param original Repository holding one collection per key.
- * @param listToValuesIterable Converts a complete list for storage. Preserve order and
- * duplicates for list semantics. The append logic assumes the existing elements remain
- * an unchanged prefix of the converted iterable.
+ * @param listToValuesIterable Converts a list of distinct values for storage. Preserve its elements
+ * and order so previously stored values remain an unchanged prefix of each append.
  */
 open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value>>(
     private val original: KeyValueRepo<Key, ValuesIterable>,
@@ -52,7 +51,7 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
      * Keep deletions on [onDataCleared] because independent flows have no common ordering.
      */
     override val onListAssigned = original.onNewValue.map { (key, values) ->
-        key to values.toList()
+        key to values.distinct()
     }
 
     /**
@@ -102,7 +101,7 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
         original.set(
             toSet = toRemove.mapNotNull { (k, removing) ->
                 val exists = original.get(k = k) ?: return@mapNotNull null
-                val (matching, remaining) = exists.partition {
+                val (matching, remaining) = exists.distinct().partition {
                     it in removing
                 }
                 if (matching.isEmpty()) return@mapNotNull null
@@ -143,7 +142,7 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
      * Snapshots [toSet] and converts every nonempty list before changing storage. Writes
      * complete lists without reading old values, then deletes keys with empty replacements.
      * Both calls share a write lock. A failed deletion leaves completed assignments intact.
-     * After unlocking, reports each assigned occurrence through [onNewValue] in stored order.
+     * After unlocking, reports each distinct assigned value through [onNewValue] in stored order.
      */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         if (toSet.isEmpty()) return
@@ -152,7 +151,7 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
         try {
             writes.withBatchWrite(keys = toSet.keys) {
                 val snapshots = toSet.mapValues {
-                    it.value.toList()
+                    it.value.distinct()
                 }
                 val replacements = mutableMapOf<Key, ValuesIterable>()
                 val removals = mutableListOf<Key>()
@@ -182,9 +181,8 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
     }
 
     /**
-     * Concatenates each nonempty addition with the existing list and converts the result
-     * for storage. Only the suffix beyond the old length counts as newly added. Entries
-     * without a new suffix are skipped. Events follow the batch write.
+     * Appends missing values in input order and skips keys with no additions. Only
+     * the new suffix is published after the complete list is stored.
      */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
         writes.withBatchWrite(keys = toAdd.keys) {
@@ -197,19 +195,19 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
     /** Builds and persists the new lists under the caller's write lock. */
     private suspend fun addLocked(toAdd: Map<Key, List<Value>>): List<Pair<Key, Value>> {
         val added = mutableListOf<Pair<Key, Value>>()
-        original.set(
-            toSet = toAdd.mapNotNull { (k, adding) ->
-                if (adding.isEmpty()) return@mapNotNull null
-                val previous = original.get(k = k)?.toList().orEmpty()
-                val stored = listToValuesIterable(previous + adding)
-                val appended = stored.drop(n = previous.size)
-                if (appended.isEmpty()) return@mapNotNull null
-                appended.mapTo(destination = added) {
-                    k to it
-                }
-                k to stored
-            }.toMap()
-        )
+        val replacements = mutableMapOf<Key, ValuesIterable>()
+        for ((key, values) in toAdd) {
+            if (values.isEmpty()) continue
+            val merged = original.get(k = key)?.toMutableSet() ?: mutableSetOf()
+            val previousSize = merged.size
+            if (!merged.addAll(elements = values)) continue
+            val stored = listToValuesIterable(merged.toList())
+            replacements[key] = stored
+            stored.drop(n = previousSize).mapTo(destination = added) {
+                key to it
+            }
+        }
+        if (replacements.isNotEmpty()) original.set(toSet = replacements)
         return added
     }
 }

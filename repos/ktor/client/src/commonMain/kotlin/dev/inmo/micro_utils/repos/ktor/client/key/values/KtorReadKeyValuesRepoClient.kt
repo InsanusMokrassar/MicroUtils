@@ -37,7 +37,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
     private val keySerializer: suspend (Key) -> String,
     private val valueSerializer: suspend (Value) -> String
 ) : ReadKeyValuesRepo<Key, Value> {
-    /** Sends [pagination] and [reversed] to page the list for [k], preserving duplicate entries. */
+    /** Sends [pagination] and [reversed] to page the distinct values under [k]. */
     override suspend fun get(
         k: Key,
         pagination: Pagination,
@@ -104,7 +104,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         contentType(contentType)
     }.body(typeInfo = containsTypeInfo)
 
-    /** Omits the key parameter and decodes the total number of stored value occurrences as a [Long]. */
+    /** Omits the key parameter and decodes the total number of distinct key-value pairs as a [Long]. */
     override suspend fun count(): Long = httpClient.get(
         buildStandardUrl(
             baseUrl,
@@ -114,7 +114,7 @@ class KtorReadKeyValuesRepoClient<Key, Value>(
         contentType(contentType)
     }.body(typeInfo = countTypeInfo)
 
-    /** Decodes the length of the list for [k] as a [Long], including duplicate occurrences. */
+    /** Decodes the number of distinct values for [k] as a [Long]. */
     override suspend fun count(k: Key): Long = httpClient.get(
         buildStandardUrl(
             baseUrl,

@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.*
 
 /**
  * Reads one ordered list per key. Each query holds a read permit while it selects keys or
- * copies values, preserving repeated occurrences.
+ * copies values, retaining the first occurrence of each value under its key.
  *
  * @param map Live lists indexed by key. The map's iteration order determines key order.
  * @param locker Lock to share with writers that change the map or its lists.
@@ -21,27 +21,27 @@ class MapReadKeyValuesRepo<Key, Value>(
     /** Pages the list for [k] from either end. A missing key yields an empty page with the requested page and size. */
     override suspend fun get(k: Key, pagination: Pagination, reversed: Boolean): PaginationResult<Value> {
         return locker.withReadAcquire {
-            map[k].orEmpty().paginate(pagination, reversed)
+            map[k].orEmpty().distinct().paginate(
+                with = pagination,
+                reversed = reversed
+            )
         }
     }
 
     /** Copies the list for [k] in the requested direction, returning an empty list for a missing key. */
     override suspend fun getAll(k: Key, reversed: Boolean): List<Value> {
         return locker.withReadAcquire {
-            val values = map[k] ?: return@withReadAcquire emptyList()
-            if (reversed) values.reversed() else values.toList()
+            val values = map[k]?.distinct() ?: return@withReadAcquire emptyList()
+            if (reversed) values.asReversed() else values
         }
     }
 
     /** Copies the map and each list under one read permit. [reverseLists] affects only the order within lists. */
     override suspend fun getAll(reverseLists: Boolean): Map<Key, List<Value>> {
         return locker.withReadAcquire {
-            if (reverseLists) {
-                map.mapValues { it.value.reversed() }
-            } else {
-                map.mapValues {
-                    it.value.toList()
-                }
+            map.mapValues { (_, values) ->
+                val distinct = values.distinct()
+                if (reverseLists) distinct.asReversed() else distinct
             }
         }
     }
@@ -66,18 +66,22 @@ class MapReadKeyValuesRepo<Key, Value>(
     /** Searches only the list for [k], returning false for a missing key. */
     override suspend fun contains(k: Key, v: Value): Boolean = locker.withReadAcquire { map[k] ?.contains(v) } == true
 
-    /** Returns the list length including duplicates, or zero for a missing key. */
-    override suspend fun count(k: Key): Long = locker.withReadAcquire { map[k] ?.size } ?.toLong() ?: 0L
+    /** Returns the number of distinct values, or zero for a missing key. */
+    override suspend fun count(k: Key): Long = locker.withReadAcquire {
+        map[k]?.toSet()?.size?.toLong() ?: 0L
+    }
 
-    /** Sums all list lengths so repeated values count once per occurrence. */
+    /** Counts each value once under each key. */
     override suspend fun count(): Long = locker.withReadAcquire {
-        map.values.sumOf { it.size.toLong() }
+        map.values.sumOf {
+            it.toSet().size.toLong()
+        }
     }
 }
 
 /**
  * Appends to or replaces per-key lists under a write lock. Whole-list snapshots follow
- * write order. Individual occurrence events are published after unlocking and can interleave.
+ * write order. Individual pair events are published after unlocking and can interleave.
  *
  * @param map Mutable storage with a separate list for each key.
  * @param locker Lock to share with any reader or writer of the map or its lists.
@@ -88,13 +92,13 @@ class MapWriteKeyValuesRepo<Key, Value>(
 ) : WriteKeyValuesRepo<Key, Value> {
     /** Buffers additions and replacement values for active subscribers. */
     private val _onNewValue: MutableSharedFlow<Pair<Key, Value>> = MapsReposDefaultMutableSharedFlow()
-    /** Publishes each supplied occurrence in list order, including duplicates. */
+    /** Publishes each appended or assigned pair once in list order. */
     override val onNewValue: Flow<Pair<Key, Value>> by lazy {
         _onNewValue.asSharedFlow()
     }
     /** Receives the entries captured by [removeValues] before their lists changed. */
     private val _onValueRemoved: MutableSharedFlow<Pair<Key, Value>> = MapsReposDefaultMutableSharedFlow()
-    /** Publishes each occurrence removed by [remove], [removeWithValue] or [clearWithValue]. */
+    /** Publishes each pair removed by [remove], [removeWithValue] or [clearWithValue]. */
     override val onValueRemoved: Flow<Pair<Key, Value>> by lazy {
         _onValueRemoved.asSharedFlow()
     }
@@ -127,32 +131,54 @@ class MapWriteKeyValuesRepo<Key, Value>(
         }
     }
 
-    /** Appends all occurrences in order. An empty input list leaves its key untouched. */
+    /** Remove legacy duplicates in place and return the membership index for this write. */
+    private fun MutableList<Value>.normalizeValues(): MutableSet<Value> {
+        val seen = mutableSetOf<Value>()
+        removeAll {
+            !seen.add(element = it)
+        }
+        return seen
+    }
+
+    /** Append only new pairs under the write lock and publish them after releasing it. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
+        val added = mutableMapOf<Key, List<Value>>()
         changeLists { changed ->
-            toAdd.forEach { (k, vs) ->
-                if (vs.isEmpty()) return@forEach
-                map.getOrPut(k) { mutableListOf() }.addAll(vs)
-                changed.add(element = k)
+            for ((key, values) in toAdd) {
+                if (values.isEmpty()) continue
+                val stored = map.getOrPut(key = key) {
+                    mutableListOf()
+                }
+                val seen = stored.normalizeValues()
+                val appended = values.filter {
+                    seen.add(element = it)
+                }
+                if (appended.isEmpty()) continue
+                stored.addAll(elements = appended)
+                added[key] = appended
+                changed.add(element = key)
             }
         }
-        toAdd.forEach { (k, vs) ->
-            vs.forEach { v ->
-                _onNewValue.emit(k to v)
+        for ((key, values) in added) {
+            for (value in values) {
+                _onNewValue.emit(value = key to value)
             }
         }
     }
 
     /**
-     * Replaces each list with a mutable copy or drops its key for an empty list. Emits cleared keys
-     * first and all supplied values next. Displaced values produce no individual removal events.
+     * Replaces each list with its distinct values or drops its key for an empty list. Emits cleared keys
+     * first and the stored values next. Displaced values produce no individual removal events.
      */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         if (toSet.isEmpty()) return
 
+        val replacements = toSet.mapValues {
+            it.value.distinct()
+        }
         val cleared = mutableListOf<Key>()
         changeLists { changed ->
-            toSet.forEach { (key, values) ->
+            replacements.forEach { (key, values) ->
                 if (values.isEmpty()) {
                     if (map.remove(key = key) == null) return@forEach
                     cleared.add(element = key)
@@ -165,9 +191,9 @@ class MapWriteKeyValuesRepo<Key, Value>(
         cleared.forEach {
             _onDataCleared.emit(value = it)
         }
-        toSet.forEach { (k, v) ->
+        replacements.forEach { (k, v) ->
             v.forEach {
-                _onNewValue.emit(k to it)
+                _onNewValue.emit(value = k to it)
             }
         }
     }
@@ -179,7 +205,7 @@ class MapWriteKeyValuesRepo<Key, Value>(
     }
 
     /**
-     * Computes matches under the write lock, recording every matching occurrence before modifying
+     * Computes matches under the write lock, recording each matched pair once before modifying
      * the lists. Publishes removed pairs before the keys whose lists are now empty.
      */
     private suspend fun removeValues(valuesToRemove: () -> Map<Key, List<Value>>) {
@@ -188,6 +214,7 @@ class MapWriteKeyValuesRepo<Key, Value>(
         changeLists { changed ->
             valuesToRemove().forEach { (key, values) ->
                 val stored = map[key] ?: return@forEach
+                stored.normalizeValues()
                 val matches = values.toSet()
                 stored.filter {
                     it in matches

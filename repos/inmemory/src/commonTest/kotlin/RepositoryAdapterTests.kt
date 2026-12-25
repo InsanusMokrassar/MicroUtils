@@ -57,7 +57,7 @@ class RepositoryAdapterTests {
             v = values
         )
         assertEquals(
-            expected = listOf(element = 0 to values),
+            expected = listOf(element = 0 to listOf(element = 1)),
             actual = view.allPairs {
                 keys(
                     v = 1,
@@ -168,7 +168,7 @@ class RepositoryAdapterTests {
         )
     }
 
-    /** Report the completed assignment in order, including duplicates, even if deletion fails. */
+    /** Report each assigned value once in stored order even if deletion fails. */
     @Test
     fun reportReplacementsWhenDeletionFails() = runTest {
         val source = MapKeyValueRepo<String, List<Int>>()
@@ -205,7 +205,7 @@ class RepositoryAdapterTests {
         listener.cancelAndJoin()
 
         assertEquals(
-            expected = replacement,
+            expected = replacement.distinct(),
             actual = source.get(k = "a")
         )
         assertEquals(
@@ -213,20 +213,20 @@ class RepositoryAdapterTests {
             actual = source.get(k = "b")
         )
         assertEquals(
-            expected = replacement.map {
+            expected = replacement.distinct().map {
                 "a" to it
             },
             actual = added
         )
     }
 
-    /** R03. List equality includes order and multiplicity in both lookup and deletion. */
+    /** R03. Lookup and deletion compare the complete ordered list. */
     @Test
     fun R03DeleteOnlyAnExactListMatch() = runTest {
         val target = (1..2).toList()
         val retained = mapOf(
             "reversed" to target.reversed(),
-            "longer" to target + 2
+            "longer" to target + 3
         )
         val source = MapKeyValuesRepo(
             map = (retained + ("match" to target)).mapValues {
@@ -297,7 +297,7 @@ class RepositoryAdapterTests {
         )
     }
 
-    /** R22. The pair total includes repeated values and ignores empty lists. */
+    /** R22. The same value under different keys counts once per key. */
     @Test
     fun R22CountPairsAcrossKeys() = runTest {
         val source = MapKeyValueRepo<String, List<Int>>()
@@ -356,7 +356,7 @@ class RepositoryAdapterTests {
         }
     }
 
-    /** R42. Every added occurrence is stored and reported in both views. */
+    /** R42. Both views store and report a repeated addition only once. */
     @Test
     fun R42RepeatedValuesAndNotifications() = runTest {
         for (repo in listOf<KeyValuesRepo<String, Int>>(
@@ -383,13 +383,11 @@ class RepositoryAdapterTests {
             )
             listener.cancelAndJoin()
             assertEquals(
-                expected = List(size = 3) {
-                    "a" to 1
-                },
+                expected = listOf(element = "a" to 1),
                 actual = added
             )
             assertEquals(
-                expected = 3L,
+                expected = 1L,
                 actual = repo.count(k = "a")
             )
             repo.set(
@@ -425,6 +423,68 @@ class RepositoryAdapterTests {
         assertEquals(
             expected = listOf(element = 1),
             actual = repo.getAll(k = "key")
+        )
+    }
+
+    /** Legacy duplicates are collapsed before counting, reversing, paging and appending. */
+    @Test
+    fun preloadedValuesKeepTheirFirstPositions() = runTest {
+        val initial = listOf(
+            2,
+            1,
+            2
+        )
+        val map = mutableMapOf("a" to initial.toMutableList())
+        val source = MapKeyValueRepo(map = mutableMapOf("a" to initial))
+        for (repo in listOf(
+            MapKeyValuesRepo(map = map),
+            source.asKeyValuesRepo()
+        )) {
+            assertEquals(
+                expected = 2L,
+                actual = repo.count()
+            )
+            assertEquals(
+                expected = 2L,
+                actual = repo.count(k = "a")
+            )
+            assertEquals(
+                expected = listOf(
+                    1,
+                    2
+                ),
+                actual = repo.getAll(reverseLists = true)["a"]
+            )
+            val page = repo.get(
+                k = "a",
+                pagination = FirstPagePagination(size = 1),
+                reversed = true
+            )
+            assertEquals(
+                expected = 2L,
+                actual = page.objectsNumber
+            )
+            assertEquals(
+                expected = listOf(element = 1),
+                actual = page.results
+            )
+            repo.add(
+                k = "a",
+                v = initial + 3
+            )
+        }
+        val expected = listOf(
+            2,
+            1,
+            3
+        )
+        assertEquals(
+            expected = expected,
+            actual = map["a"]?.toList()
+        )
+        assertEquals(
+            expected = expected,
+            actual = source.get(k = "a")
         )
     }
 

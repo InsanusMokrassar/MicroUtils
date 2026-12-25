@@ -19,25 +19,24 @@ fun <K, V, VI : Iterable<V>> ReadKeyValueRepo<K, VI>.asReadKeyValuesRepo() = Rea
 /**
  * Adapts collection-valued entries to individual reads and writes with [KeyValuesFromKeyValueRepo].
  *
- * @param listToValuesIterable Builds the collection to write back. Preserve element order
- * and duplicates so the existing elements remain a prefix after each append.
+ * @param listToValuesIterable Builds the collection to write back. Preserve the supplied order
+ * of distinct values so the existing elements remain a prefix after each append.
  */
 fun <K, V, VI : Iterable<V>> KeyValueRepo<K, VI>.asKeyValuesRepo(
     listToValuesIterable: suspend (List<V>) -> VI
 ): KeyValuesFromKeyValueRepo<K, V, VI> = KeyValuesFromKeyValueRepo(this, listToValuesIterable)
 
 /**
- * Uses each stored list directly as the ordered collection for a [KeyValuesFromKeyValueRepo].
- * Repeated values survive the conversion in both directions.
+ * Adapts a list-valued repository by retaining the first occurrence of each value per key.
  */
 @JvmName("asListKeyValuesRepo")
 @JsName("asListKeyValuesRepo")
 fun <K, V> KeyValueRepo<K, List<V>>.asKeyValuesRepo(): KeyValuesFromKeyValueRepo<K, V, List<V>> = asKeyValuesRepo { it }
 
 /**
- * Converts each updated list to a set before storing it. This adapter can represent only
- * distinct values. Appending an existing value leaves the set unchanged and produces no
- * addition event. Use a list-backed repository when duplicate counts matter.
+ * Stores the distinct values in insertion order. Appending an existing value leaves the set
+ * unchanged and produces no addition event. The backing repository must preserve iteration
+ * order even when replacing a set with the same elements in a different order.
  */
 @JvmName("asSetKeyValuesRepo")
 @JsName("asSetKeyValuesRepo")

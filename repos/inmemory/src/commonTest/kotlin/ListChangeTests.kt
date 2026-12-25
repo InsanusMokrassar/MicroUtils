@@ -49,11 +49,8 @@ class ListChangeTests {
                 adapter.onValueRemoved.toList(destination = removed)
             }
 
-            val values = listOf(
-                1,
-                1,
-            )
-            val replacement = mapOf(pair = "1" to values)
+            val values = listOf(element = 1)
+            val replacement = mapOf(pair = "1" to values + values)
             adapter.set(toSet = replacement)
             source.set(toSet = replacement)
             source.add(toAdd = mapOf(pair = "1" to listOf(element = 2)))
@@ -112,7 +109,9 @@ class ListChangeTests {
 
         assertEquals(
             expected = listOf(
-                initial,
+                initial.mapValues {
+                    it.value.distinct()
+                },
                 mapOf(
                     "a" to retained,
                     "b" to null,

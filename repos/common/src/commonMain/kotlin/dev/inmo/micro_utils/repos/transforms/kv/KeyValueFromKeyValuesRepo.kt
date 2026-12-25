@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.transform
 
 /**
- * Treats each list in [original] as one value. Assignments replace complete lists.
+ * Treats each list in [original] as one value. Assignments keep only the first copy of each value.
  * Passing an empty list to [set] deletes the corresponding key. Subsequent calls to
  * [get] return `null` and [contains] returns `false` for that key.
  *
@@ -60,7 +60,7 @@ open class KeyValueFromKeyValuesRepo<Key, Value>(
         )
     }
 
-    /** Preserve equal assignments and the order and multiplicity of the elements in each list. */
+    /** Preserve equal assignments and the stored order of distinct elements in each list. */
     override val onNewValue: Flow<Pair<Key, List<Value>>> = original.onListAssigned?.let {
         batchedNotifications(it)
     } ?: batchedNotifications(

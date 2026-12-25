@@ -106,43 +106,59 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
         snapshot.refresh()
     }
 
-    /** Page a cached list locally. On a miss, request the source page and separately load the whole list. */
+    /** Page distinct cached values. On a miss, request the source page and separately load the whole list. */
     override suspend fun get(k: Key, pagination: Pagination, reversed: Boolean): PaginationResult<Value> {
         return doOrTakeAndActualize(
-            {
-                get(k) ?.paginate(pagination, reversed).optionalOrAbsentIfNull
+            action = {
+                get(k = k)?.distinct()?.paginate(
+                    with = pagination,
+                    reversed = reversed,
+                ).optionalOrAbsentIfNull
             },
-            { get(k, pagination, reversed) },
-            { actualizeKey(k) }
+            actionElse = {
+                get(
+                    k = k,
+                    pagination = pagination,
+                    reversed = reversed,
+                )
+            },
+            actualize = {
+                actualizeKey(k = k)
+            },
         )
     }
 
     /**
-     * Return a cached list without checking its freshness. On a miss, load the list for [k]
-     * from the source and cache it if nonempty. Only the returned list is reversed when requested.
+     * Keep the first occurrence of each cached value before reversing the result. On a miss,
+     * load the list for [k] from the source and cache it if nonempty.
      */
     override suspend fun getAll(k: Key, reversed: Boolean): List<Value> {
         return doOrTakeAndActualizeWithWriteLock(
-            {
-                get(k).optionalOrAbsentIfNull
+            action = {
+                get(k = k)?.distinct().optionalOrAbsentIfNull
             },
-            { getAll(k) },
-            { if (it.isNotEmpty()) kvCache.set(k, it) }
-        ).optionallyReverse(reversed)
+            actionElse = {
+                getAll(k = k)
+            },
+            actualize = {
+                if (it.isNotEmpty()) kvCache.set(
+                    k = k,
+                    v = it,
+                )
+            },
+        ).optionallyReverse(reverse = reversed)
     }
 
     /**
-     * Load the complete source map if needed. [reverseLists] reverses each returned list independently
-     * without changing the cached order or the order of keys.
+     * Load the complete source map if needed. [reverseLists] reverses each list of distinct
+     * values independently without changing the cached order or the order of keys.
      */
     override suspend fun getAll(reverseLists: Boolean): Map<Key, List<Value>> {
         val lists = snapshot.read {
             getAll()
         }
-        return if (reverseLists) {
-            lists.mapValues { it.value.reversed() }
-        } else {
-            lists
+        return lists.mapValues {
+            it.value.distinct().optionallyReverse(reverse = reverseLists)
         }
     }
 
@@ -157,17 +173,25 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
         )
     }
 
-    /** Ask the source for the total number of value occurrences even if some lists are already cached. */
+    /** Ask the source for the total number of key-value pairs even if some lists are already cached. */
     override suspend fun count(): Long = locker.withReadAcquire {
         // Per-key reads can populate only part of the cache.
         parentRepo.count()
     }
 
-    /** Use the non-empty cached list's length or check the source and reload the list for a positive count. */
+    /** Count distinct cached values or check the source and reload the list for a positive count. */
     override suspend fun count(k: Key): Long = doOrTakeAndActualize(
-        { (get(k) ?.size ?.toLong() ?.takeIf { it != 0L }).optionalOrAbsentIfNull },
-        { count(k) },
-        { if (it != 0L) actualizeKey(k) }
+        action = {
+            get(k = k)?.toSet()?.size?.toLong()?.takeIf {
+                it != 0L
+            }.optionalOrAbsentIfNull
+        },
+        actionElse = {
+            count(k = k)
+        },
+        actualize = {
+            if (it != 0L) actualizeKey(k = k)
+        },
     )
 
     /** Check the source when the cached list lacks [v] and reload that list on a positive result. */
@@ -225,7 +249,7 @@ fun <Key, Value> ReadKeyValuesRepo<Key, Value>.cached(
  * read the cache during a batch. Direct source writes remain invisible to the cache.
  *
  * @param parentRepo Executes writes and supplies the change streams exposed by this wrapper.
- * @param kvCache Stores lists in source order, including repeated values.
+ * @param kvCache Stores distinct values per key in source order.
  * @param scope Runs the change subscriptions only when the source implements [KeyValuesRepo].
  * @param locker Coordinates cache access. Use a lock distinct from the internal locks of
  * the source and cache to avoid acquiring the same write lock twice.
@@ -294,22 +318,22 @@ open class FullWriteKeyValuesCacheRepo<Key,Value>(
             }
         }
 
-    /** Replace the specified lists in order, preserving duplicates and removing keys assigned empty lists. */
+    /** Keep first occurrences in each replacement and remove keys assigned empty lists. */
     override suspend fun set(toSet: Map<Key, List<Value>>) = write {
         set(toSet = toSet)
     }
 
-    /** Append each occurrence exactly once. */
+    /** Append only values absent from their key, in first-seen order. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) = write {
         add(toAdd = toAdd)
     }
 
-    /** Remove all listed occurrences from their keys. */
+    /** Remove the listed values from their keys. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) = write {
         remove(toRemove = toRemove)
     }
 
-    /** Remove all occurrences of [v] without dropping siblings. */
+    /** Remove [v] from every key without dropping siblings. */
     override suspend fun removeWithValue(v: Value) = write {
         removeWithValue(v = v)
     }

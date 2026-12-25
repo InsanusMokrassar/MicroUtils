@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.io.File
 import java.sql.SQLException
@@ -123,8 +124,8 @@ class ExposedRepositoryRegressionTests {
     @Test
     fun assignmentSubscriberCanReadFilteredKeysDuringBatch() = runTest {
         val repo = publicRepo(eventCapacity = 1).asKeyValueRepo()
-        val repeated = List(size = 128) {
-            "x"
+        val values = List(size = 128) {
+            "x$it"
         }
         val other = listOf(element = "y")
         val observed = mutableListOf<Pair<String, List<String>>>()
@@ -132,7 +133,7 @@ class ExposedRepositoryRegressionTests {
             repo.onNewValue.collect { change ->
                 if (observed.isEmpty()) {
                     val page = repo.keys(
-                        v = repeated,
+                        v = values,
                         pagination = FirstPagePagination(size = 2),
                     )
                     assertEquals(
@@ -147,7 +148,7 @@ class ExposedRepositoryRegressionTests {
         withTimeout(timeMillis = 1000L) {
             repo.set(
                 toSet = mapOf(
-                    "a" to repeated,
+                    "a" to values,
                     "b" to other,
                 ),
             )
@@ -155,7 +156,7 @@ class ExposedRepositoryRegressionTests {
         }
         assertEquals(
             expected = listOf(
-                "a" to repeated,
+                "a" to values,
                 "b" to other,
             ),
             actual = observed,
@@ -192,7 +193,7 @@ class ExposedRepositoryRegressionTests {
         )
     }
 
-    /** Preserve each completed assignment while collectors lag behind direct and adapted writes. */
+    /** Preserve each completed assignment with its stored values, even if the input contained repeats. */
     @Test
     fun adapterReportsStoredListsOncePerOperation() = runTest {
         for (source in listOf(
@@ -206,6 +207,7 @@ class ExposedRepositoryRegressionTests {
                 "y",
                 "x",
             )
+            val stored = next.distinct()
             repo.set(toSet = mapOf(pair = "a" to first))
             val assigned = mutableListOf<Pair<String, List<String>>>()
             val removed = mutableListOf<String>()
@@ -218,6 +220,7 @@ class ExposedRepositoryRegressionTests {
 
             repo.set(toSet = mapOf(pair = "a" to next))
             source.set(toSet = mapOf(pair = "a" to next))
+            source.add(toAdd = mapOf(pair = "a" to next))
             source.removeWithValue(v = "x")
             repo.unset(
                 toUnset = listOf(
@@ -232,8 +235,8 @@ class ExposedRepositoryRegressionTests {
 
             assertEquals(
                 expected = listOf(
-                    "a" to next,
-                    "a" to next,
+                    "a" to stored,
+                    "a" to stored,
                     "a" to listOf(element = "y"),
                     "a" to first,
                 ),
@@ -490,33 +493,155 @@ class ExposedRepositoryRegressionTests {
         )
     }
 
-    /** R42. The public repository stores one row per value occurrence and drops the last empty key. */
+    /** Older tables can contain repeated pairs. Page and notify by first occurrence, delete all copies. */
     @Test
-    fun R42PublicAddStoresEveryOccurrence() = runTest {
-        val repo = publicRepo()
-        repo.add(
-            toAdd = mapOf(
-                pair = "a" to listOf(
-                    "x",
-                    "x"
-                )
+    fun legacyDuplicatesAreOneValueBeforePagingAndRemoval() = runTest {
+        transaction(db = db) {
+            exec(stmt = """CREATE TABLE pairs ("key" TEXT NOT NULL, "value" TEXT NOT NULL)""")
+            exec(
+                stmt = """INSERT INTO pairs VALUES ('a', 'z'), ('a', 'x'), ('a', 'z'),
+                    ('a', 'y'), ('a', 'x'), ('b', 'z')""",
             )
+        }
+        val repo = publicRepo()
+        val values = listOf(
+            "z",
+            "x",
+            "y",
+        )
+        assertEquals(
+            expected = mapOf(
+                "a" to values,
+                "b" to listOf(element = "z"),
+            ),
+            actual = repo.getAll(),
+        )
+        assertEquals(
+            expected = values.reversed(),
+            actual = repo.getAll(
+                k = "a",
+                reversed = true,
+            ),
+        )
+        assertEquals(
+            expected = 3L,
+            actual = repo.count(k = "a"),
+        )
+        assertEquals(
+            expected = 4L,
+            actual = repo.count(),
         )
 
+        for (reversed in listOf(
+            false,
+            true,
+        )) {
+            val page = repo.get(
+                k = "a",
+                pagination = Pagination(
+                    page = 1,
+                    size = 2,
+                ),
+                reversed = reversed,
+            )
+            assertEquals(
+                expected = listOf(element = if (reversed) "z" else "y"),
+                actual = page.results,
+            )
+            assertEquals(
+                expected = 3L,
+                actual = page.objectsNumber,
+            )
+        }
+
+        val assigned = mutableListOf<Pair<String, List<String>>>()
+        val removed = mutableListOf<Pair<String, String>>()
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            requireNotNull(value = repo.onListAssigned).toList(destination = assigned)
+        }
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.onValueRemoved.toList(destination = removed)
+        }
+        repo.add(toAdd = mapOf(pair = "a" to values + "w"))
+        repo.remove(toRemove = mapOf(pair = "a" to listOf(element = "z")))
+        repo.removeWithValue(v = "x")
+        testScheduler.runCurrent()
+
+        val appended = values + "w"
         assertEquals(
             expected = listOf(
-                "x",
-                "x"
+                "a" to appended,
+                "a" to appended.drop(n = 1),
+                "a" to appended.drop(n = 2),
             ),
-            actual = repo.getAll(k = "a")
+            actual = assigned,
         )
-        repo.removeWithValue(v = "x")
-        assertFalse(actual = repo.contains(k = "a"))
+        assertEquals(
+            expected = listOf(
+                "a" to "z",
+                "a" to "x",
+            ),
+            actual = removed,
+        )
+        assertEquals(
+            expected = 3L,
+            actual = transaction(db = db) {
+                repo.select(column = repo.keyColumn).count()
+            },
+        )
     }
 
-    /** R42. Both SQL writers report the number of affected rows, even for equal values. */
+    /** R42. Repeated additions insert one row per key and value in first-seen order. */
     @Test
-    fun R42SqlEventsCountEachOccurrence() = runTest {
+    fun R42AddStoresEachPairOnce() = runTest {
+        for (repo in listOf(
+            publicRepo(),
+            ExposedKeyValuesRepoTests.Repo(database = db),
+        )) {
+            val initial = listOf(
+                "z",
+                "x",
+                "z",
+            )
+            val added = mutableListOf<Pair<String, String>>()
+            backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                repo.onNewValue.toList(destination = added)
+            }
+
+            repo.add(toAdd = mapOf(pair = "a" to initial))
+            repo.add(
+                toAdd = mapOf(
+                    "a" to initial + "y",
+                    "b" to listOf(element = "z"),
+                ),
+            )
+            testScheduler.runCurrent()
+
+            assertEquals(
+                expected = listOf(
+                    "a" to "z",
+                    "a" to "x",
+                    "a" to "y",
+                    "b" to "z",
+                ),
+                actual = added,
+            )
+            assertEquals(
+                expected = initial.distinct() + "y",
+                actual = repo.getAll(k = "a"),
+            )
+            assertEquals(
+                expected = 4L,
+                actual = transaction(db = db) {
+                    repo.select(column = repo.keyColumn).count()
+                },
+            )
+        }
+    }
+
+    /** R42. Both SQL writers store and report each pair once during replacement and removal. */
+    @Test
+    fun R42SqlEventsCountDistinctPairs() = runTest {
         for (repo in listOf(
             publicRepo(),
             ExposedKeyValuesRepoTests.Repo(database = db)
@@ -539,12 +664,18 @@ class ExposedRepositoryRegressionTests {
             )
 
             repo.set(toSet = values)
+            assertEquals(
+                expected = 2L,
+                actual = transaction(db = db) {
+                    repo.select(column = repo.keyColumn).count()
+                },
+            )
             repo.remove(toRemove = mapOf(pair = "key" to listOf(element = "x")))
             repo.removeWithValue(v = "y")
             additions.cancelAndJoin()
             removals.cancelAndJoin()
 
-            val expected = values.getValue(key = "key").map {
+            val expected = values.getValue(key = "key").distinct().map {
                 "key" to it
             }
             assertEquals(
@@ -693,7 +824,6 @@ class ExposedRepositoryRegressionTests {
         assertEquals(
             expected = listOf(
                 "a" to "x",
-                "a" to "x",
                 "b" to "y",
             ),
             actual = removed,
@@ -724,15 +854,17 @@ class ExposedRepositoryRegressionTests {
         assertNull(actual = adapter.get(k = "b"))
     }
 
-    /** R42. Shrinking two equal rows to one removes exactly one occurrence from the previous list. */
+    /** R42. Changing repetitions of a retained value only reports the distinct value that disappeared. */
     @Test
-    fun R42ReplacementReportsOnlyExcessOccurrences() = runTest {
+    fun R42ReplacementReportsOnlyLostValues() = runTest {
         val repo = ExposedKeyValuesRepoTests.Repo(database = db)
         repo.set(
             toSet = mapOf(
                 pair = "key" to listOf(
                     "x",
-                    "x"
+                    "x",
+                    "y",
+                    "y",
                 )
             )
         )
@@ -743,7 +875,7 @@ class ExposedRepositoryRegressionTests {
         repo.set(toSet = mapOf(pair = "key" to listOf(element = "x")))
         listener.cancelAndJoin()
         assertEquals(
-            expected = listOf(element = "key" to "x"),
+            expected = listOf(element = "key" to "y"),
             actual = removed
         )
     }

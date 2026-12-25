@@ -13,10 +13,10 @@ import org.jetbrains.exposed.v1.jdbc.select
 /** Alternative name for the writable one-to-many [ExposedKeyValuesRepo]. */
 typealias ExposedOneToManyKeyValueRepo1<Key, Value> = ExposedKeyValuesRepo<Key, Value>
 /**
- * Stores each occurrence as a separate key-value row. The default [set] skips unchanged lists,
+ * Stores each value once per key. The default [set] skips unchanged lists after removing repeats,
  * clears each changed key and then calls [add] for the nonempty replacements. These steps use separate
- * transactions, so an insertion failure can leave the affected keys cleared. The schema must allow
- * duplicate pairs.
+ * transactions, so an insertion failure can leave the affected keys cleared. This instance serializes
+ * writes. Independent writers must coordinate through the database to avoid inserting the same pair.
  *
  * @param database Database in which to initialize and query the table.
  * @param keyColumnAllocator Declares the column used for key comparisons and page ordering.
@@ -44,23 +44,23 @@ open class ExposedKeyValuesRepo<Key, Value>(
     /** Report one final list or deletion per affected key, including direct repository writes. */
     override val onListsChanged = changes.flow
 
-    /** Receives inserted pairs, including duplicate occurrences. */
+    /** Receives each newly inserted pair once per operation. */
     protected val _onNewValue: MutableSharedFlow<Pair<Key, Value>> = MutableSharedFlow(extraBufferCapacity = flowsExtraBufferCapacity, onBufferOverflow = flowsBufferOverflow)
-    /** Publishes one event per inserted occurrence, without replay. */
+    /** Publishes one event per inserted pair, without replay. */
     override val onNewValue: Flow<Pair<Key, Value>>
         get() = _onNewValue
-    /** Receives individual removals, preserving repeated key-value pairs. */
+    /** Receives each removed key-value pair once. */
     protected val _onValueRemoved: MutableSharedFlow<Pair<Key, Value>> = MutableSharedFlow(extraBufferCapacity = flowsExtraBufferCapacity, onBufferOverflow = flowsBufferOverflow)
-    /** Reports individually removed occurrences and the matching occurrences from [clearWithValue]. */
+    /** Reports individually removed pairs and the matching pairs from [clearWithValue]. */
     override val onValueRemoved: Flow<Pair<Key, Value>>
         get() = _onValueRemoved
     /** Receives a key when its whole list is cleared. */
     protected val _onDataCleared: MutableSharedFlow<Key> = MutableSharedFlow(extraBufferCapacity = flowsExtraBufferCapacity, onBufferOverflow = flowsBufferOverflow)
-    /** Reports explicit clears, the clear step of [set] and keys that lose their final occurrence. */
+    /** Reports explicit clears, the clear step of [set] and keys that lose their final value. */
     override val onDataCleared: Flow<Key>
         get() = _onDataCleared
 
-    /** Publish one occurrence per successful insert and one snapshot per affected list. */
+    /** Append unseen values in input order, publishing one snapshot per affected list. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) = changes.add(
         toAdd = toAdd,
         onNewValue = _onNewValue,
@@ -69,12 +69,12 @@ open class ExposedKeyValuesRepo<Key, Value>(
         row[valueColumn] = value
     }
 
-    /** Group the default clear and add steps, including equal assignments skipped by the source. */
+    /** Publish each distinct list once, including equal assignments skipped by the default implementation. */
     override suspend fun set(toSet: Map<Key, List<Value>>) = changes.batch(assignments = toSet) {
         super<KeyValuesRepo>.set(toSet = toSet)
     }
 
-    /** Reports each deleted occurrence and each key that loses its last value. */
+    /** Reports each deleted pair and each key that loses its last value. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) = removePairs(
         toRemove = toRemove,
         changes = changes,
@@ -127,7 +127,7 @@ open class ExposedKeyValuesRepo<Key, Value>(
 
     /**
      * Delete whole lists containing [v]. Compare affected rows to avoid reporting assignments
-     * for keys retained by a trigger. Report removed occurrences of [v] and keys left empty.
+     * for keys retained by a trigger. Report [v] once per matching removal and keys left empty.
      */
     override suspend fun clearWithValue(v: Value) {
         changes.write(

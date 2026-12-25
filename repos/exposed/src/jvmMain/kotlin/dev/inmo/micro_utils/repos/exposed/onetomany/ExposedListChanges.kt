@@ -17,7 +17,7 @@ import kotlin.coroutines.CoroutineContext
 
 /**
  * Capture the results of list writes in the same transactions as the mutations. Serialize commits
- * and snapshot publication for this repository instance. Occurrence flows may suspend, so publish
+ * and snapshot publication for this repository instance. Individual flows may suspend, so publish
  * them only after unlocking.
  *
  * @param source Table supplying the row order and the key and value mappings.
@@ -46,22 +46,18 @@ internal class ExposedListChanges<Key, Value>(
         /** Even a missing key gets a clear call before the default set attempts its first insert. */
         val attempted = mutableSetOf<Key>()
 
-        /** Keep per-occurrence events in the original order, including committed partial writes. */
+        /** Keep individual events in the original order, including committed partial writes. */
         val notifications = mutableListOf<suspend () -> Unit>()
     }
 
-    /** Fetch affected lists in repository order, batching long predicates for SQLite. */
-    private fun Transaction.snapshot(keys: Collection<Key>): Map<Key, List<Value>?> = with(receiver = source) {
-        if (keys.isEmpty()) return emptyMap()
-
-        val result = keys.associateWithTo(destination = mutableMapOf<Key, MutableList<Value>?>()) {
-            null
+    /** Load each requested key's values in first-seen order, batching long predicates for SQLite. */
+    private fun Transaction.storedValues(keys: Collection<Key>): Map<Key, MutableSet<Value>> = with(receiver = source) {
+        val result = keys.associateWith {
+            mutableSetOf<Value>()
         }
         result.keys.chunked(size = keysPerQuery).forEach { batch ->
             selectAll().where(predicate = selectByIds(batch)).forEach {
-                result.getOrPut(key = it.asKey) {
-                    mutableListOf()
-                }?.add(element = it.asObject)
+                result.getValue(key = it.asKey).add(element = it.asObject)
             }
         }
         result
@@ -73,7 +69,13 @@ internal class ExposedListChanges<Key, Value>(
         statement: Transaction.() -> T,
     ): Pair<T, Map<Key, List<Value>?>> = transaction(db = source.database) {
         val result = statement()
-        result to if (changes.subscriptionCount.value == 0) emptyMap() else snapshot(keys = affected(result))
+        result to if (changes.subscriptionCount.value == 0) {
+            emptyMap()
+        } else {
+            storedValues(keys = affected(result)).mapValues { (_, values) ->
+                if (values.isEmpty()) null else values.toList()
+            }
+        }
     }
 
     /** Publish a single transaction immediately or add its results to the enclosing [batch]. */
@@ -106,7 +108,7 @@ internal class ExposedListChanges<Key, Value>(
         notify(result)
     }
 
-    /** Append all occurrences, snapshotting only keys for which an insert succeeded. */
+    /** Check existing and incoming pairs under the write lock. Only successful inserts cause events. */
     suspend fun add(
         toAdd: Map<Key, List<Value>>,
         onNewValue: FlowCollector<Pair<Key, Value>>,
@@ -118,8 +120,15 @@ internal class ExposedListChanges<Key, Value>(
             }
         },
         statement = {
-            toAdd.flatMap { (key, values) ->
+            val additions = toAdd.filterValues {
+                it.isNotEmpty()
+            }
+            val stored = storedValues(keys = additions.keys)
+            additions.flatMap { (key, values) ->
+                val seen = stored.getValue(key = key)
                 values.mapNotNull { value ->
+                    if (!seen.add(element = value)) return@mapNotNull null
+
                     val inserted = source.insert {
                         insertRow(
                             key,
@@ -159,8 +168,8 @@ internal class ExposedListChanges<Key, Value>(
     }
 
     /**
-     * Group existing per-key transactions. On success, include equal assignments skipped by
-     * the default set implementation. A failed add still leaves its earlier clears committed.
+     * Group existing per-key transactions. On success, include the distinct lists for equal assignments
+     * skipped by the default set implementation. A failed add still leaves its earlier clears committed.
      */
     suspend fun batch(
         assignments: Map<Key, List<Value>> = emptyMap(),
@@ -176,7 +185,7 @@ internal class ExposedListChanges<Key, Value>(
                     if (changes.subscriptionCount.value > 0) {
                         for ((key, values) in assignments) {
                             if (values.isNotEmpty() && key !in operation.attempted) {
-                                operation.lists[key] = values.toList()
+                                operation.lists[key] = values.distinct()
                             }
                         }
                     }

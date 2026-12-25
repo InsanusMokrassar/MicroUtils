@@ -94,9 +94,9 @@ class AutoRecacheConcurrencyTests {
         )
     }
 
-    /** A pending append blocks its own key, while a different stripe can commit immediately. */
+    /** Overlapping appends share each value once while a different stripe can commit immediately. */
     @Test
-    fun writeOnlyAppendsPreserveConcurrentOccurrences() = runTest {
+    fun writeOnlyAppendsKeepConcurrentValuesUnique() = runTest {
         val release = CompletableDeferred<Unit>()
         val storage = MapKeyValueRepo<Int, List<Int>>()
         val cache = object : KeyValueRepo<Int, List<Int>> by storage {
@@ -119,7 +119,7 @@ class AutoRecacheConcurrencyTests {
         }
         runCurrent()
         val second = async {
-            repo.add(toAdd = mapOf(pair = 1 to listOf(element = 6)))
+            repo.add(toAdd = mapOf(pair = 1 to (5..6).toList()))
         }
         val independent = async {
             repo.add(toAdd = mapOf(pair = 2 to listOf(element = 7)))

@@ -6,8 +6,9 @@ import dev.inmo.micro_utils.pagination.utils.getAllWithNextPaging
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Reads an ordered list of values per key. Equal values occupy separate positions.
- * Value pages and counts include every occurrence. Key pages include each matching key once.
+ * Reads an ordered list of distinct values per key. The same value may belong to several keys.
+ * Count each key-value pair once. Keep the first occurrence of each value before reversing or
+ * paging, including when reading older storage with repeated entries.
  *
  * Implementations must apply filtering and reversal before slicing a page. Preserve the
  * requested page number and size even for an empty result. [PaginationResult.objectsNumber]
@@ -34,8 +35,7 @@ interface ReadKeyValuesRepo<Key, Value> : Repo {
     suspend fun keys(pagination: Pagination, reversed: Boolean = false): PaginationResult<Key>
     
     /**
-     * Selects keys whose list contains [v] at least once. Each matching key contributes
-     * one result regardless of the number of occurrences. Apply [reversed] to the matching
+     * Selects distinct keys whose lists contain [v]. Apply [reversed] to the matching
      * keys before [pagination].
      *
      * @return A page whose total is the number of distinct matching keys.
@@ -48,11 +48,11 @@ interface ReadKeyValuesRepo<Key, Value> : Repo {
     /** Returns whether the list at [k] contains at least one occurrence of [v]. */
     suspend fun contains(k: Key, v: Value): Boolean
     
-    /** Returns the length of the list at [k], including duplicates, or zero for a missing key. */
+    /** Returns the number of distinct values at [k], or zero for a missing key. */
     suspend fun count(k: Key): Long
     
     /**
-     * Returns the sum of all list lengths, including repeated values. To count distinct keys,
+     * Returns the number of distinct key-value pairs. To count distinct keys,
      * use [PaginationResult.objectsNumber] from an unfiltered call to [keys].
      */
     suspend fun count(): Long
@@ -92,8 +92,9 @@ interface ReadKeyValuesRepo<Key, Value> : Repo {
 typealias ReadOneToManyKeyValueRepo<Key,Value> = ReadKeyValuesRepo<Key, Value>
 
 /**
- * Writes ordered lists. Implementations must preserve duplicates and the order of surviving
- * values. Removing the last value deletes the key. An empty append leaves the key unchanged,
+ * Writes ordered lists of distinct values. [add] and [set] accept repeated input values.
+ * Keep only the first occurrence per key, preserving the order of the remaining values.
+ * Removing the last value deletes the key. An empty append leaves the key unchanged,
  * while an empty replacement deletes it.
  *
  * Publish additions, individual removals and whole-key clears through the corresponding
@@ -105,11 +106,11 @@ typealias ReadOneToManyKeyValueRepo<Key,Value> = ReadKeyValuesRepo<Key, Value>
  * @param Value Type of each element appended, replaced or removed.
  */
 interface WriteKeyValuesRepo<Key, Value> : Repo, KeyValuesChanges<Key, Value> {
-    /** Emits each added occurrence with its key. Equal elements can produce identical events. */
+    /** Reports each appended or assigned value at most once per key and operation. */
     val onNewValue: Flow<Pair<Key, Value>>
     
     /**
-     * Reports each occurrence deleted by [remove] or [removeWithValue], including duplicates.
+     * Reports each pair deleted by [remove] or [removeWithValue] once.
      * For whole-list clears, observe [onDataCleared] as well.
      */
     val onValueRemoved: Flow<Pair<Key, Value>>
@@ -121,15 +122,15 @@ interface WriteKeyValuesRepo<Key, Value> : Repo, KeyValuesChanges<Key, Value> {
     val onDataCleared: Flow<Key>
 
     /**
-     * Appends each list in [toAdd] to its key in the supplied order, keeping all duplicates.
-     * Create a missing key only for a nonempty list. Publish each appended occurrence through
-     * [onNewValue].
+     * Appends only values missing from the corresponding key, in order of first appearance.
+     * An existing value keeps its position. Create a missing key only for a nonempty list.
+     * Publish each new pair through [onNewValue]. An append that adds nothing emits no events.
      */
     suspend fun add(toAdd: Map<Key, List<Value>>)
 
     /**
      * For each key in [toRemove], delete every occurrence of any listed value. The remaining
-     * values keep their order and multiplicity. Drop keys left with no values. Ignore absent
+     * values keep their order. Drop keys left with no values. Ignore absent
      * keys and values and report only actual removals through [onValueRemoved].
      */
     suspend fun remove(toRemove: Map<Key, List<Value>>)
@@ -148,21 +149,28 @@ interface WriteKeyValuesRepo<Key, Value> : Repo, KeyValuesChanges<Key, Value> {
     
     /**
      * Deletes every key whose list contains [v], including all other values of those keys.
-     * For a key holding `[x, y, x]`, clearing by `x` deletes the key. Calling [removeWithValue]
+     * For a key holding `[x, y]`, clearing by `x` deletes the key. Calling [removeWithValue]
      * with `x` instead leaves `[y]`.
      */
     suspend fun clearWithValue(v: Value)
 
     /**
-     * Replaces each specified list in full, preserving order and duplicate counts. An empty
+     * Replaces each specified list with its distinct values in first-seen order. An empty
      * list deletes its key. Keys omitted from [toSet] retain their values.
      *
      * The default clears the specified keys before adding the nonempty lists. If the add
      * fails, those keys may already have been cleared. Atomic replacement depends on the store.
      */
     suspend fun set(toSet: Map<Key, List<Value>>) {
-        toSet.keys.forEach { key -> clear(key) }
-        add(toSet.filterValues { it.isNotEmpty() })
+        val replacements = toSet.filterValues {
+            it.isNotEmpty()
+        }.mapValues {
+            it.value.distinct()
+        }
+        toSet.keys.forEach { key ->
+            clear(k = key)
+        }
+        add(toAdd = replacements)
     }
 }
 
@@ -184,7 +192,7 @@ suspend inline fun <Key, Value, REPO : WriteKeyValuesRepo<Key, Value>> REPO.add(
     }
 )
 
-/** Groups [keysAndValues] by key and appends all their lists in argument order, including duplicates. */
+/** Groups [keysAndValues] by key and appends new values in argument order. */
 suspend inline fun <Key, Value, REPO : WriteKeyValuesRepo<Key, Value>> REPO.add(
     vararg keysAndValues: Pair<Key, List<Value>>
 ) = add(keysAndValues.asList())
@@ -194,7 +202,7 @@ suspend inline fun <Key, Value> WriteKeyValuesRepo<Key, Value>.add(
     k: Key, v: List<Value>
 ) = add(mapOf(k to v))
 
-/** Appends all occurrences in [v] to [k] in argument order. */
+/** Appends new values in [v] to [k] in argument order. */
 suspend inline fun <Key, Value> WriteKeyValuesRepo<Key, Value>.add(
     k: Key, vararg v: Value
 ) = add(k, v.toList())
@@ -247,13 +255,13 @@ interface KeyValuesRepo<Key, Value> : ReadKeyValuesRepo<Key, Value>, WriteKeyVal
 
     /**
      * Replaces the specified lists and deletes keys assigned empty lists. The default
-     * compares complete lists, including order and repetitions, and passes only changes
+     * compares lists in order after discarding repetitions and passes only changes
      * to the clear-and-add implementation in [WriteKeyValuesRepo.set].
      */
     override suspend fun set(toSet: Map<Key, List<Value>>) {
         super<WriteKeyValuesRepo>.set(
             toSet = toSet.filter { (key, values) ->
-                if (values.isEmpty()) contains(k = key) else getAll(k = key) != values
+                if (values.isEmpty()) contains(k = key) else getAll(k = key) != values.distinct()
             }
         )
     }
