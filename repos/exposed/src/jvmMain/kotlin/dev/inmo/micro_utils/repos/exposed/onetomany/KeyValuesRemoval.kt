@@ -5,10 +5,9 @@ import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.select
-import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
 /** Bound the OR chains built by the default selectByIds predicate below SQLite's expression depth limit. */
-private const val keysPerQuery = 500
+internal const val keysPerQuery = 500
 
 /**
  * Compares [rows] with the state after deletion and replacement in the current transaction.
@@ -64,33 +63,41 @@ internal fun <Key, Value> AbstractExposedReadKeyValuesRepo<Key, Value>.removedRo
  */
 internal suspend fun <Key, Value> AbstractExposedReadKeyValuesRepo<Key, Value>.removePairs(
     toRemove: Map<Key, List<Value>>,
+    changes: ExposedListChanges<Key, Value>,
     onValueRemoved: FlowCollector<Pair<Key, Value>>,
     onDataCleared: FlowCollector<Key>,
     selectKeys: (List<Key>) -> Op<Boolean> = selectByIds,
 ) {
     if (toRemove.isEmpty()) return
 
-    val (removed, cleared) = transaction(db = database) {
-        val rows = toRemove.flatMap { (key, values) ->
-            values.flatMap { value ->
-                val deleted = deleteWhere {
-                    selectById(key) and selectByValue(value)
-                }
-                List(size = deleted) {
-                    key to value
+    changes.write(
+        affected = { (removed, _) ->
+            removed.map {
+                it.first
+            }
+        },
+        statement = {
+            val rows = toRemove.flatMap { (key, values) ->
+                values.flatMap { value ->
+                    val deleted = deleteWhere {
+                        selectById(key) and selectByValue(value)
+                    }
+                    List(size = deleted) {
+                        key to value
+                    }
                 }
             }
+            removedRowsAndKeys(
+                rows = rows,
+                selectKeys = selectKeys,
+            )
         }
-        removedRowsAndKeys(
-            rows = rows,
-            selectKeys = selectKeys,
-        )
-    }
-
-    removed.forEach {
-        onValueRemoved.emit(value = it)
-    }
-    cleared.forEach {
-        onDataCleared.emit(value = it)
+    ) { (removed, cleared) ->
+        removed.forEach {
+            onValueRemoved.emit(value = it)
+        }
+        cleared.forEach {
+            onDataCleared.emit(value = it)
+        }
     }
 }

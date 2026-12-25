@@ -18,6 +18,9 @@ open class SimpleKVCache<K, V>(
     protected val cachedValuesCount: Int,
     private val kvParent: KeyValueRepo<K, V> = MapKeyValueRepo<K, V>()
 ) : KVCache<K, V>, KeyValueRepo<K, V> by kvParent {
+    /** Coordinate delayed reads across wrappers sharing this cache and the same lock. */
+    override val cacheRevision = CacheRevision()
+
     /** Keys written through [set], with the next eviction candidate at the front. */
     protected open val cacheQueue = ArrayDeque<K>(cachedValuesCount)
     /** Serializes changes to the queue and the corresponding backing entries. */

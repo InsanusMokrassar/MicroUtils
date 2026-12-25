@@ -16,6 +16,9 @@ import kotlinx.coroutines.sync.withLock
 class SimpleFullKVCache<K, V>(
     private val kvParent: KeyValueRepo<K, V> = MapKeyValueRepo<K, V>()
 ) : FullKVCache<K, V>, KeyValueRepo<K, V> by kvParent {
+    /** Coordinate delayed reads across wrappers sharing this cache and the same lock. */
+    override val cacheRevision = CacheRevision()
+
     /** Serializes explicit mutations through this wrapper. */
     protected val syncMutex = Mutex()
 

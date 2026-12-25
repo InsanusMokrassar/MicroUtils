@@ -12,8 +12,10 @@
     * Remove all matching occurrences with `remove`. Removing the last value or calling `set(key, emptyList())` deletes the key.
   * `CRUD`:
     * Apply batch `update` entries in order. Return only the final object per updated ID and emit it once via `updatedObjectsFlow`.
+    * Move shared validation in `MapCRUDRepo` subclasses to `updateObject`. Batch updates skip missing IDs and bypass overrides of `update(id, value)`.
   * `Adapters`:
     * Handle `null` for missing keys in `ReadKeyValueFromKeyValuesRepo.get`. Lookups by list now match both order and duplicate counts.
+    * Expect one KV assignment per list in `asKeyValueRepo()` when the source supports whole-list notifications. Observe the original KVs flows for individual occurrences.
     * Count individual values in `ReadKeyValuesFromKeyValueRepo.count()`. Use `keys(pagination).objectsNumber` for the key count.
   * `Cache`:
     * Evict cached entries when `AutoRecache` CRUD and key-value lookups succeed with `null`. Only failed lookups fall back to cached data.
@@ -32,21 +34,28 @@
     * Delete matching keys and all associated values in `clearWithValue`.
     * Apply batch CRUD updates in order. Return only the final object per updated ID and emit each result once via `updatedObjectsFlow`.
     * Fix reverse pagination in repository adapters, including partially filled last pages.
+    * Include keys with stored empty lists when paging through `ReadKeyValuesRepo` with `getAll { keys(it) }`.
     * Count individual values in `ReadKeyValuesFromKeyValueRepo` and report only actual additions and removals in `KeyValuesFromKeyValueRepo`.
     * Convert replacement lists before writing them in `KeyValuesFromKeyValueRepo.set` so a stale cache cannot prepend the previous values.
     * Allow `onDataCleared` collectors to write through the same `asKeyValuesRepo()` adapter during a batch clear.
     * Match lists by order and multiplicity and return `null` for missing keys in `ReadKeyValueFromKeyValuesRepo`.
+    * Add optional `KeyValuesChanges` notifications for completed list writes. Preserve equal assignments and report only existing keys once in `KeyValueFromKeyValuesRepo.unset`.
   * `InMemory`:
     * Prevent `MapCRUDRepo` from blocking when reading pages with a single read permit.
+    * Publish the final stored object per updated ID after a partial batch failure in `MapCRUDRepo` and propagate the original error.
     * Use the same key order for key and value pages in `MapKeyValueRepo` and emit one removal per deleted key, including keys mapped to `null`.
+    * Preserve the access order of the backing map when reading key, filtered key and value pages in `MapKeyValueRepo`.
     * Return independent list snapshots from `MapKeyValuesRepo` and preserve pagination metadata for missing keys.
   * `JVM`:
     * Skip self-copies in `FileKeyValueRepo` and restrict matching by file to the repository directory.
+    * Match direct subdirectories by value in `FileKeyValueRepo`, remove empty ones with `unsetWithValues` and report deleted directories in `clear`.
+    * Suppress deletion events caused by overwriting a file in `FileKeyValueRepo.set`.
     * Sort files before pagination and report each deletion once, including while `WatchService` is active.
     * Keep watching successive file changes and close the watcher on cancellation.
   * `Exposed`:
     * Preserve duplicate rows in `KeyValuesRepo` and report each removed occurrence, including when replacing a list.
     * Emit `onDataCleared` when removing the last occurrence of a key, including empty replacements in `AbstractExposedKeyValuesRepo`.
+    * Report committed list changes in `onListsChanged`, including deletions that survive a failed replacement.
     * Reverse values within each key in `get` and `getAll`.
     * Emit each deleted CRUD ID once and skip missing IDs and rows retained by database triggers.
   * `Android`:
@@ -71,6 +80,8 @@
     * Refresh affected keys in `FullKeyValuesCacheRepo`, `DirectFullKeyValuesCacheRepo` and `AutoRecacheKeyValuesRepo` when the source reports additions, removals or clears.
     * Serialize full reloads and per-key updates so a slow snapshot cannot overwrite newer changes.
     * Retry `Full` snapshot loads when cache entries change during a source read.
+    * Evict affected `KeyValueCacheRepo` entries before writes return and reject delayed reads that overlap a write or refresh.
+    * Bypass stale `Full` KV and KVs entries after a failed write confirmation or reload until a complete snapshot is installed.
     * Deprecate the separate read-only and write-only variants of these caches and their `cached`, `caching` and `directlyCached` overloads.
     * Track writes through write-only wrappers. Direct writes to a write-only source can still leave stale entries.
     * Allow collectors of write-only `FullWriteKeyValuesCacheRepo` and `DirectFullWriteKeyValuesCacheRepo` notifications to read the shared cache during batch writes.
@@ -80,6 +91,9 @@
     * Propagate HTTP errors from `get` and `getById` and return `null` for HTTP 204.
     * Include the repository `subpart` in WebSocket subscription URLs.
   * `Tests`:
+    * Split shared CRUD, KV and KVs tests into read and write scenarios. Check successful operations, missing data, empty batches, duplicate values, pagination and change events.
+    * Run the shared contracts against maps, adapters, caches, files, Exposed, Android storage and Ktor clients.
+    * Test version storage and migration retries after failed creation or updates.
     * Add regression tests for repository contracts, adapters, file events, SQLite transactions, caches and Ktor transport.
     * Test independent table versions across Android databases, migration from table-only keys and schema upgrades after reopening both databases.
     * Test external cache updates during startup, slow snapshot loads and unbuffered batch writes.

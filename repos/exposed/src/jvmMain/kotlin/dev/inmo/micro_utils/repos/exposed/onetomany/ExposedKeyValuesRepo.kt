@@ -4,18 +4,16 @@ import dev.inmo.micro_utils.repos.KeyValuesRepo
 import dev.inmo.micro_utils.repos.exposed.ColumnAllocator
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
-import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.inSubQuery
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
-import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.select
-import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
 /** Alternative name for the writable one-to-many [ExposedKeyValuesRepo]. */
 typealias ExposedOneToManyKeyValueRepo1<Key, Value> = ExposedKeyValuesRepo<Key, Value>
 /**
- * Stores each occurrence as a separate key-value row. The inherited [set] skips unchanged lists,
+ * Stores each occurrence as a separate key-value row. The default [set] skips unchanged lists,
  * clears each changed key and then calls [add] for the nonempty replacements. These steps use separate
  * transactions, so an insertion failure can leave the affected keys cleared. The schema must allow
  * duplicate pairs.
@@ -40,6 +38,12 @@ open class ExposedKeyValuesRepo<Key, Value>(
     valueColumnAllocator,
     tableName
 ) {
+    /** Capture actual rows inside their write transaction when a list subscriber is present. */
+    private val changes = ExposedListChanges(source = this)
+
+    /** Report one final list or deletion per affected key, including direct repository writes. */
+    override val onListsChanged = changes.flow
+
     /** Receives inserted pairs, including duplicate occurrences. */
     protected val _onNewValue: MutableSharedFlow<Pair<Key, Value>> = MutableSharedFlow(extraBufferCapacity = flowsExtraBufferCapacity, onBufferOverflow = flowsBufferOverflow)
     /** Publishes one event per inserted occurrence, without replay. */
@@ -56,31 +60,24 @@ open class ExposedKeyValuesRepo<Key, Value>(
     override val onDataCleared: Flow<Key>
         get() = _onDataCleared
 
-    /**
-     * Inserts one row per occurrence in list order within a transaction. Reports each successful insert
-     * through [onNewValue] after the transaction returns.
-     */
-    override suspend fun add(toAdd: Map<Key, List<Value>>) {
-        transaction (database) {
-            toAdd.keys.flatMap { k ->
-                toAdd[k] ?.mapNotNull { v ->
-                    val insertResult = insert {
-                        it[keyColumn] = k
-                        it[valueColumn] = v
-                    }
-                    if (insertResult.insertedCount > 0) {
-                        k to v
-                    } else {
-                        null
-                    }
-                } ?: emptyList()
-            }
-        }.forEach { _onNewValue.emit(it) }
+    /** Publish one occurrence per successful insert and one snapshot per affected list. */
+    override suspend fun add(toAdd: Map<Key, List<Value>>) = changes.add(
+        toAdd = toAdd,
+        onNewValue = _onNewValue,
+    ) { key, value, row ->
+        row[keyColumn] = key
+        row[valueColumn] = value
+    }
+
+    /** Group the default clear and add steps, including equal assignments skipped by the source. */
+    override suspend fun set(toSet: Map<Key, List<Value>>) = changes.batch(assignments = toSet) {
+        super<KeyValuesRepo>.set(toSet = toSet)
     }
 
     /** Reports each deleted occurrence and each key that loses its last value. */
     override suspend fun remove(toRemove: Map<Key, List<Value>>) = removePairs(
         toRemove = toRemove,
+        changes = changes,
         onValueRemoved = _onValueRemoved,
         onDataCleared = _onDataCleared,
     ) {
@@ -89,57 +86,86 @@ open class ExposedKeyValuesRepo<Key, Value>(
 
     /** Deletes only rows containing [v]. Reports each removed pair and each newly empty key once. */
     override suspend fun removeWithValue(v: Value) {
-        val (removed, cleared) = transaction(db = database) {
-            val matched = selectByValue(v)
-            val rows = select(column = keyColumn).where(predicate = matched).map {
-                it.asKey to v
-            }
-            if (rows.isEmpty()) return@transaction emptyList<Pair<Key, Value>>() to emptySet<Key>()
+        changes.write(
+            affected = { (removed, _) ->
+                removed.map {
+                    it.first
+                }
+            },
+            statement = statement@{
+                val matched = selectByValue(v)
+                val rows = select(column = keyColumn).where(predicate = matched).map {
+                    it.asKey to v
+                }
+                if (rows.isEmpty()) return@statement emptyList<Pair<Key, Value>>() to emptySet<Key>()
 
-            val deleted = deleteWhere {
-                matched
+                val deleted = deleteWhere {
+                    matched
+                }
+                removedRowsAndKeys(
+                    rows = rows,
+                    deletedCount = deleted,
+                ) {
+                    keyColumn inList it
+                }
             }
-            removedRowsAndKeys(
-                rows = rows,
-                deletedCount = deleted,
-            ) {
-                keyColumn inList it
+        ) { (removed, cleared) ->
+            removed.forEach {
+                _onValueRemoved.emit(value = it)
             }
-        }
-
-        removed.forEach {
-            _onValueRemoved.emit(value = it)
-        }
-        cleared.forEach {
-            _onDataCleared.emit(value = it)
+            cleared.forEach {
+                _onDataCleared.emit(value = it)
+            }
         }
     }
 
     /** Deletes all rows for [k] and emits [onDataCleared] even if the key had no rows. */
-    override suspend fun clear(k: Key) {
-        transaction(database) {
-            deleteWhere { keyColumn.eq(k) }
-        }.also { _onDataCleared.emit(k) }
-    }
+    override suspend fun clear(k: Key) = changes.clear(
+        key = k,
+        onDataCleared = _onDataCleared,
+    )
 
     /**
-     * Finds all keys containing [v] and deletes every row for those keys. For each key, emits only the
-     * occurrences of [v] through [onValueRemoved], then emits the key through [onDataCleared].
+     * Delete whole lists containing [v]. Compare affected rows to avoid reporting assignments
+     * for keys retained by a trigger. Report removed occurrences of [v] and keys left empty.
      */
     override suspend fun clearWithValue(v: Value) {
-        transaction(database) {
-            val toClear = selectAll().where { selectByValue(v) }
-                .asSequence()
-                .map { it.asKey to it.asObject }
-                .groupBy { it.first }
-                .mapValues { it.value.map { it.second } }
-            deleteWhere { keyColumn.inList(toClear.keys) }
-            toClear
-        }.forEach {
-            it.value.forEach { v ->
-                _onValueRemoved.emit(it.key to v)
+        changes.write(
+            affected = { (removed, _) ->
+                removed.map {
+                    it.first
+                }
+            },
+            statement = {
+                val matches = select(column = keyColumn).where(predicate = selectByValue(v))
+                val rows = selectAll().where {
+                    keyColumn inSubQuery matches
+                }.map {
+                    it.asKey to it.asObject
+                }
+                val keys = rows.mapTo(destination = mutableSetOf()) {
+                    it.first
+                }
+                val deleted = deleteWhere {
+                    keyColumn inList keys
+                }
+                removedRowsAndKeys(
+                    rows = rows,
+                    deletedCount = deleted,
+                ) {
+                    keyColumn inList it
+                }
             }
-            _onDataCleared.emit(it.key)
+        ) { (removed, cleared) ->
+            val byKey = removed.groupBy {
+                it.first
+            }
+            for ((key, pairs) in byKey) {
+                for (pair in pairs) {
+                    if (pair.second == v) _onValueRemoved.emit(value = pair)
+                }
+                if (key in cleared) _onDataCleared.emit(value = key)
+            }
         }
     }
 }

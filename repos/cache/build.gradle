@@ -14,5 +14,10 @@ kotlin {
                 api internalProject("micro_utils.repos.inmemory")
             }
         }
+        commonTest {
+            dependencies {
+                implementation project(":micro_utils.repos.common.tests")
+            }
+        }
     }
 }

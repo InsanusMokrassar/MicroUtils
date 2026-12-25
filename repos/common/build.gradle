@@ -8,6 +8,16 @@ apply from: "$mppJvmJsWasmJsAndroidLinuxMingwLinuxArm64Project"
 
 kotlin {
     sourceSets {
+        jvmTest {
+            dependencies {
+                implementation project(":micro_utils.repos.common.tests")
+            }
+        }
+        androidDeviceTest {
+            dependencies {
+                implementation project(":micro_utils.repos.common.tests")
+            }
+        }
         commonMain {
             dependencies {
                 api libs.kt.coroutines

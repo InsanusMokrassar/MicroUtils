@@ -47,6 +47,14 @@ open class AutoRecacheWriteKeyValuesRepo<Id, RegisteredObject> internal construc
     /** Original storage for subclasses. Direct access bypasses the fallback lock. */
     protected val kvCache: KeyValueRepo<Id, List<RegisteredObject>> = fallback.storage
 
+    /** Forward completed source writes independently of background fallback refreshes. */
+    override val onListsChanged
+        get() = originalRepo.onListsChanged
+
+    /** Preserve list assignments even when the backing source reports deletions separately. */
+    override val onListAssigned
+        get() = originalRepo.onListAssigned
+
     /** Removed key-value occurrences reported by the source. */
     override val onValueRemoved: Flow<Pair<Id, RegisteredObject>>
         get() = originalRepo.onValueRemoved

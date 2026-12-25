@@ -12,14 +12,15 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
 /**
- * Reads entries under a read permit. Key and value pages share the natural order of keys when
- * all keys have the same comparable runtime type. Otherwise both follow map iteration order.
+ * Each page reads a snapshot of the entries under a read permit without changing access order.
+ * Key and value pages share the natural order of keys when all keys have the same comparable
+ * runtime type. Otherwise both follow map iteration order, which a direct [get] can change.
  *
  * @param map Live source of keys and values.
  * @param locker Lock to share with writers that update [map].
  */
 class ReadMapKeyValueRepo<Key, Value>(
-    /** Source of the key sequence and of the values resolved from each page. */
+    /** Live source of the key-value pairs copied for each page. */
     protected val map: Map<Key, Value>,
     private val locker: SmartRWLocker
 ) : ReadKeyValueRepo<Key, Value> {
@@ -35,47 +36,71 @@ class ReadMapKeyValueRepo<Key, Value>(
         map[k]
     }
 
-    /** Use natural ordering for homogeneous comparable keys and map order for other keys. */
+    /** Copies pairs in map order and sorts them by key only for homogeneous comparable keys. */
     @Suppress("UNCHECKED_CAST")
-    private fun orderedKeys(): List<Key> {
-        val keys = map.keys.toList()
-        val first = keys.firstOrNull() as? Comparable<*> ?: return keys
-        if (keys.any {
-                it == null || it::class != first::class
-            }) return keys
+    private fun orderedEntries(): List<Pair<Key, Value>> {
+        val entries = map.toList()
+        val first = entries.firstOrNull()?.first as? Comparable<*> ?: return entries
+        for ((key, _) in entries) {
+            if (key == null || key::class != first::class) return entries
+        }
 
-        return keys.sortedBy {
-            it as Comparable<Any>
+        return entries.sortedBy {
+            it.first as Comparable<Any>
         }
     }
 
-    /** Resolves the selected key page under the same read permit, preserving order and null values. */
+    /** Selects one component per paged pair, retaining nulls and the total before pagination. */
+    private inline fun <T> List<Pair<Key, Value>>.page(
+        pagination: Pagination,
+        reversed: Boolean,
+        select: (Pair<Key, Value>) -> T
+    ): PaginationResult<T> = paginate(
+        with = pagination,
+        reversed = reversed
+    ).changeResults {
+        results.map(transform = select)
+    }
+
+    /** Returns the values in key order without looking up the selected keys in the live map. */
     override suspend fun values(
         pagination: Pagination,
         reversed: Boolean
-    ): PaginationResult<Value> {
-        return locker.withReadAcquire {
-            orderedKeys().paginate(pagination, reversed).changeResults {
-                results.map {
-                    map.getValue(key = it)
-                }
-            }
+    ): PaginationResult<Value> = locker.withReadAcquire {
+        orderedEntries().page(
+            pagination = pagination,
+            reversed = reversed
+        ) {
+            it.second
         }
     }
 
-    /** Applies [reversed] to the complete ordered key list before selecting [pagination]. */
-    override suspend fun keys(pagination: Pagination, reversed: Boolean): PaginationResult<Key> {
-        return locker.withReadAcquire {
-            orderedKeys().paginate(pagination, reversed)
+    /** Applies [reversed] to the complete ordered snapshot before selecting [pagination]. */
+    override suspend fun keys(
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<Key> = locker.withReadAcquire {
+        orderedEntries().page(
+            pagination = pagination,
+            reversed = reversed
+        ) {
+            it.first
         }
     }
 
-    /** Keeps keys mapped to [v] before computing the page and its total. */
-    override suspend fun keys(v: Value, pagination: Pagination, reversed: Boolean): PaginationResult<Key> {
-        return locker.withReadAcquire {
-            orderedKeys().filter {
-                map[it] == v
-            }.paginate(pagination, reversed)
+    /** Filters the snapshot by [v], including stored nulls, before computing the page and its total. */
+    override suspend fun keys(
+        v: Value,
+        pagination: Pagination,
+        reversed: Boolean
+    ): PaginationResult<Key> = locker.withReadAcquire {
+        orderedEntries().filter {
+            it.second == v
+        }.page(
+            pagination = pagination,
+            reversed = reversed
+        ) {
+            it.first
         }
     }
 

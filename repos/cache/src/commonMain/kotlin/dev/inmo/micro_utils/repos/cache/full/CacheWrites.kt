@@ -17,8 +17,13 @@ import kotlin.contracts.contract
  * completes. It must not recursively start another write on the same stripe.
  *
  * @param cacheLock Shared by readers, source event collectors and snapshot installation.
+ * @param onCacheFailure Marks the cache untrusted under [cacheLock] when a source write
+ * succeeds but confirming or storing its result fails.
  */
-internal class CacheWrites(private val cacheLock: SmartRWLocker) {
+internal class CacheWrites(
+    private val cacheLock: SmartRWLocker,
+    private val onCacheFailure: (() -> Unit)? = null,
+) {
     /** Serializes overlapping writes through this wrapper without blocking a collector's read. */
     private val writers = SmartKeyRWLocker<Int>()
 
@@ -74,7 +79,14 @@ internal class CacheWrites(private val cacheLock: SmartRWLocker) {
         writers.withBatchWrite(keys = keys) {
             cacheLock.waitWriteUnlock()
             source()
-            cacheLock.withWriteLock(action = cache)
+            cacheLock.withWriteLock {
+                try {
+                    cache()
+                } catch (failure: Throwable) {
+                    onCacheFailure?.invoke()
+                    throw failure
+                }
+            }
         }
     }
 }

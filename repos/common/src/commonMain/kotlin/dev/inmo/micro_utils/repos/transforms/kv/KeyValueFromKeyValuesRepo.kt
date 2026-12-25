@@ -12,13 +12,17 @@ import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.KeyValuesRepo
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.transform
 
 /**
  * Treats each list in [original] as one value. Assignments replace complete lists.
  * Passing an empty list to [set] deletes the corresponding key. Subsequent calls to
  * [get] return `null` and [contains] returns `false` for that key.
  *
- * Change notifications rebuild the current list from individual element events.
+ * When [original] supplies [KeyValuesRepo.onListsChanged], each assignment reports its
+ * own stored list once, even if another write has already replaced it. Older sources
+ * fall back to rereading the current list for each occurrence. They can report repeated
+ * assignments and intermediate clears during a replacement.
  * Each subscriber buffers pending events without a size limit so it can safely read a page
  * while the adapter is still publishing changes.
  * Value pages and scans hold a global read permit across the separate delegate calls.
@@ -56,25 +60,30 @@ open class KeyValueFromKeyValuesRepo<Key, Value>(
         )
     }
 
-    /**
-     * Merges addition and removal events and rereads the affected list for each event.
-     * Missing keys are skipped. A batch can produce several events with the same final list.
-     */
-    override val onNewValue: Flow<Pair<Key, List<Value>>> = batchedNotifications(
+    /** Preserve equal assignments and the order and multiplicity of the elements in each list. */
+    override val onNewValue: Flow<Pair<Key, List<Value>>> = original.onListAssigned?.let {
+        batchedNotifications(it)
+    } ?: batchedNotifications(
         original.onNewValue,
         original.onValueRemoved,
     ).mapNotNull {
         it.first to (get(it.first) ?: return@mapNotNull null)
     }
 
-    /** Emit each whole-key clear, including clears during a list replacement. */
-    override val onValueRemoved: Flow<Key> = batchedNotifications(original.onDataCleared)
+    /** A completed replacement only removes the key if no list survives the operation. */
+    override val onValueRemoved: Flow<Key> = original.onListsChanged?.let {
+        batchedNotifications(it).transform { lists ->
+            for ((key, values) in lists) {
+                if (values == null) emit(value = key)
+            }
+        }
+    } ?: batchedNotifications(original.onDataCleared)
 
-    /** Clears the requested lists under one write lock, even for repeated keys. */
+    /** Clear each existing key once, including on sources that signal clears of missing keys. */
     override suspend fun unset(toUnset: List<Key>) {
         locker.withBatchWrite(keys = toUnset) {
-            toUnset.forEach {
-                original.clear(k = it)
+            for (key in toUnset.distinct()) {
+                if (original.contains(k = key)) original.clear(k = key)
             }
         }
     }

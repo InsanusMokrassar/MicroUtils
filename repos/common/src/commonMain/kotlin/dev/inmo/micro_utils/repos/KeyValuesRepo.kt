@@ -98,12 +98,13 @@ typealias ReadOneToManyKeyValueRepo<Key,Value> = ReadKeyValuesRepo<Key, Value>
  *
  * Publish additions, individual removals and whole-key clears through the corresponding
  * flows. Clearing or replacing a list may produce several notifications for one key.
- * Consumers that need the resulting list should read it again after a change.
+ * Use [onListsChanged] for the result of each write when supported. Otherwise reread
+ * the affected list to obtain its current contents.
  *
  * @param Key Identifies the list to change.
  * @param Value Type of each element appended, replaced or removed.
  */
-interface WriteKeyValuesRepo<Key, Value> : Repo {
+interface WriteKeyValuesRepo<Key, Value> : Repo, KeyValuesChanges<Key, Value> {
     /** Emits each added occurrence with its key. Equal elements can produce identical events. */
     val onNewValue: Flow<Pair<Key, Value>>
     

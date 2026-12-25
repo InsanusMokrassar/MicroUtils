@@ -107,6 +107,22 @@ open class MapperWriteKeyValuesRepo<FromKey, FromValue, ToKey, ToValue>(
     private val to: WriteKeyValuesRepo<ToKey, ToValue>,
     mapper: MapperRepo<FromKey, FromValue, ToKey, ToValue>
 ) : WriteKeyValuesRepo<FromKey, FromValue>, MapperRepo<FromKey, FromValue, ToKey, ToValue> by mapper {
+    /** Map each complete snapshot, retaining deletion markers and equal assignments. */
+    override val onListsChanged = to.onListsChanged?.map { changes ->
+        changes.entries.associate { (key, values) ->
+            key.toInnerKey() to values?.map {
+                it.toInnerValue()
+            }
+        }
+    }
+
+    /** Preserve separate assignment streams when the backing KV source has no combined snapshots. */
+    override val onListAssigned = to.onListAssigned?.map { (key, values) ->
+        key.toInnerKey() to values.map {
+            it.toInnerValue()
+        }
+    }
+
     /** Converts the key and element of every addition event, including repeated occurrences. */
     override val onNewValue: Flow<Pair<FromKey, FromValue>> = to.onNewValue.map { (k, v) ->
         k.toInnerKey() to v.toInnerValue()

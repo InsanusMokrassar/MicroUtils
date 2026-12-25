@@ -170,6 +170,14 @@ private fun <Key, Value> observeEntries(
     )
 }
 
+/** Observe assignment and removal keys in the same order as the returned subscription jobs. */
+internal fun <Key, Value> KeyValueRepo<Key, Value>.changedKeys(): List<Flow<Key>> = listOf(
+    onNewValue.map {
+        it.first
+    },
+    onValueRemoved,
+)
+
 /** Refresh readable sources by key. For write-only sources keep the last assignment per key. */
 internal fun <Key, Value> WriteKeyValueRepo<Key, Value>.observeKeyChanges(
     scope: CoroutineScope,
@@ -178,12 +186,7 @@ internal fun <Key, Value> WriteKeyValueRepo<Key, Value>.observeKeyChanges(
     if (this is KeyValueRepo<Key, Value>) {
         return observeEntries(
             scope = scope,
-            keys = listOf(
-                onNewValue.map {
-                    it.first
-                },
-                onValueRemoved,
-            ),
+            keys = changedKeys(),
             read = ::get,
             update = update,
         )

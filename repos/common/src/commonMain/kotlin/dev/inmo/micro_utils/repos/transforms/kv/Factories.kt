@@ -21,6 +21,8 @@ fun <K, V> ReadKeyValuesRepo<K, V>.asReadKeyValueRepo() = ReadKeyValueFromKeyVal
 /**
  * Exposes this [KeyValuesRepo] as a read-write repository of lists.
  * Assigning an empty list through the adapter deletes the key, so reading it returns `null`.
+ * Sources with [KeyValuesRepo.onListsChanged] report one event per changed key and write.
+ * Other sources can report multiple assignments or an intermediate removal for one replacement.
  *
  * @param K The type of keys
  * @param V The type of individual values

@@ -9,13 +9,13 @@ import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.pagination.PaginationResult
 import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
-import dev.inmo.micro_utils.repos.cache.util.actualizeAll
 import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 
 /**
- * Uses individual cached keys immediately. Counts use the source until a complete load.
+ * Uses individual cached keys immediately unless an update failed. After a failure, reads
+ * bypass cached keys until a full reload succeeds. Counts use the source until a complete load.
  * Pages and whole-map queries load a snapshot on demand and use the cache's key order.
  *
  * @param parentRepo Source of missing values and complete snapshots.
@@ -27,8 +27,8 @@ open class FullReadKeyValueCacheRepo<Key,Value>(
     kvCache: KeyValueRepo<Key, Value>,
     protected val locker: SmartRWLocker = SmartRWLocker()
 ) : ReadKeyValueRepo<Key, Value>, FullCacheRepo {
-    /** Coordinates collection reads with assignments and removals through [kvCache]. */
-    private val snapshot = FullCacheSnapshot(
+    /** Coordinates collection reads with assignments, removals and failed write confirmations. */
+    internal val snapshot = FullCacheSnapshot(
         storage = kvCache,
         locker = locker,
         load = {
@@ -57,16 +57,29 @@ open class FullReadKeyValueCacheRepo<Key,Value>(
             kvCache.actualize(it)
         }
     }
-    /** Use [doOrTakeAndActualize] and hold the write lock only for [actualize] after a cache miss. */
+
+    /** Read under [locker] before a miss and again before installing its result. */
+    protected val cacheRevision: Long
+        get() = snapshot.revision
+
+    /** Never let a delayed miss overwrite an intervening write or a recovered snapshot. */
     protected suspend inline fun <T> doOrTakeAndActualizeWithWriteLock(
         action: KeyValueRepo<Key, Value>.() -> Optional<T>,
         actionElse: ReadKeyValueRepo<Key, Value>.() -> T,
         actualize: KeyValueRepo<Key, Value>.(T) -> Unit
-    ): T = doOrTakeAndActualize(
-        action = action,
-        actionElse = actionElse,
-        actualize = { locker.withWriteLock { actualize(it) } }
-    )
+    ): T {
+        val before = locker.withReadAcquire {
+            kvCache.action().onPresented {
+                return it
+            }
+            cacheRevision
+        }
+        val result = parentRepo.actionElse()
+        locker.withWriteLock {
+            if (before == cacheRevision) kvCache.actualize(result)
+        }
+        return result
+    }
 
     /** Reload the full map without overwriting writes completed while the source was being read. */
     protected open suspend fun actualizeAll() {
@@ -215,8 +228,11 @@ open class FullKeyValueCacheRepo<Key,Value>(
         kvCache,
         locker
 ) {
-    /** Serializes source writes by key and reserves the shared lock for cache updates. */
-    private val writes = CacheWrites(cacheLock = locker)
+    /** Serialize source writes by key and reject cache hits when confirmation or storage fails. */
+    private val writes = CacheWrites(
+        cacheLock = locker,
+        onCacheFailure = snapshot::invalidateLocked,
+    )
 
     init {
         if (!skipStartInvalidate) {
@@ -247,11 +263,12 @@ open class FullKeyValueCacheRepo<Key,Value>(
      */
     protected open suspend fun initialInvalidate() {
         try {
-            kvCache.actualizeAll(parentRepo, locker = null)
+            snapshot.refreshLocked()
         } finally {
             locker.unlockWrite()
         }
     }
+
     /** Replace the full snapshot while allowing updates during the source read. */
     @OverrideRequireManualInvalidation
     override suspend fun invalidate() {

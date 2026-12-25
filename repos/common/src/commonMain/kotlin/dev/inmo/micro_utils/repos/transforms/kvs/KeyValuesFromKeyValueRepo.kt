@@ -11,6 +11,7 @@ import dev.inmo.micro_utils.repos.KeyValuesRepo
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.map
 
 /**
  * Replaces lists in full. Additions and removals read the stored iterable from [original]
@@ -45,6 +46,14 @@ open class KeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value
      * without a size limit until it catches up or is cancelled.
      */
     override val onDataCleared: Flow<Key> = batchedNotifications(original.onValueRemoved)
+
+    /**
+     * Each backing KV event describes one completed assignment, including external writes.
+     * Keep deletions on [onDataCleared] because independent flows have no common ordering.
+     */
+    override val onListAssigned = original.onNewValue.map { (key, values) ->
+        key to values.toList()
+    }
 
     /**
      * Collects matching keys before deleting any entries so that pagination stays stable.

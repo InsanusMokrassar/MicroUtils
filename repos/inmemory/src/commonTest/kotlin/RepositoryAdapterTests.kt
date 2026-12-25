@@ -1,11 +1,13 @@
 package full
 
 import dev.inmo.micro_utils.pagination.FirstPagePagination
+import dev.inmo.micro_utils.pagination.defaultPaginationPageSize
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.KeyValuesRepo
 import dev.inmo.micro_utils.repos.MapKeyValueRepo
 import dev.inmo.micro_utils.repos.MapKeyValuesRepo
 import dev.inmo.micro_utils.repos.add
+import dev.inmo.micro_utils.repos.pagination.getAll as allPairs
 import dev.inmo.micro_utils.repos.set
 import dev.inmo.micro_utils.repos.transforms.kv.asKeyValueRepo
 import dev.inmo.micro_utils.repos.transforms.kvs.asKeyValuesRepo
@@ -26,6 +28,44 @@ import kotlin.test.assertTrue
 class RepositoryAdapterTests {
     /** Build the one-to-many view over a fresh KV store. */
     private fun pairs() = MapKeyValueRepo<String, List<Int>>().asKeyValuesRepo()
+
+    /** Stored empty lists still contribute keys on every page even when the value count is zero. */
+    @Test
+    fun pageStoredEmptyListsAndFilterByValue() = runTest {
+        val entries = (0..defaultPaginationPageSize).associateWith {
+            emptyList<Int>()
+        }
+        val source = MapKeyValueRepo(map = entries.toMutableMap())
+        val view = source.asKeyValuesRepo()
+        assertEquals(
+            expected = 0L,
+            actual = view.count()
+        )
+        assertEquals(
+            expected = entries.toList(),
+            actual = view.allPairs {
+                keys(pagination = it)
+            }
+        )
+
+        val values = listOf(
+            1,
+            1
+        )
+        source.set(
+            k = 0,
+            v = values
+        )
+        assertEquals(
+            expected = listOf(element = 0 to values),
+            actual = view.allPairs {
+                keys(
+                    v = 1,
+                    pagination = it
+                )
+            }
+        )
+    }
 
     /** R01. Clearing whole keys must leave the non-matching list intact. */
     @Test

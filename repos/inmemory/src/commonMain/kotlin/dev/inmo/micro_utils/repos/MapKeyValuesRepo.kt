@@ -76,8 +76,8 @@ class MapReadKeyValuesRepo<Key, Value>(
 }
 
 /**
- * Appends to or replaces per-key lists under a write lock. Each operation publishes changes
- * after releasing the lock, so concurrent calls can interleave their notifications.
+ * Appends to or replaces per-key lists under a write lock. Whole-list snapshots follow
+ * write order. Individual occurrence events are published after unlocking and can interleave.
  *
  * @param map Mutable storage with a separate list for each key.
  * @param locker Lock to share with any reader or writer of the map or its lists.
@@ -105,12 +105,35 @@ class MapWriteKeyValuesRepo<Key, Value>(
         _onDataCleared.asSharedFlow()
     }
 
+    /** Non-suspending publication keeps the snapshot in the same order as map mutations. */
+    private val changes = MapsReposDefaultMutableSharedFlow<Map<Key, List<Value>?>>()
+
+    /** Report a detached list or a deletion for each affected key, including equal assignments. */
+    override val onListsChanged = changes.asSharedFlow()
+
+    /** Track completed changes even if a subsequent key fails. Copy lists only for active subscribers. */
+    private suspend inline fun <R> changeLists(action: (MutableSet<Key>) -> R): R = locker.withWriteLock {
+        val changed = mutableSetOf<Key>()
+        try {
+            action(changed)
+        } finally {
+            if (changed.isNotEmpty() && changes.subscriptionCount.value > 0) {
+                changes.tryEmit(
+                    value = changed.associateWith {
+                        map[it]?.toList()
+                    }
+                )
+            }
+        }
+    }
+
     /** Appends all occurrences in order. An empty input list leaves its key untouched. */
     override suspend fun add(toAdd: Map<Key, List<Value>>) {
-        locker.withWriteLock {
+        changeLists { changed ->
             toAdd.forEach { (k, vs) ->
                 if (vs.isEmpty()) return@forEach
                 map.getOrPut(k) { mutableListOf() }.addAll(vs)
+                changed.add(element = k)
             }
         }
         toAdd.forEach { (k, vs) ->
@@ -128,13 +151,15 @@ class MapWriteKeyValuesRepo<Key, Value>(
         if (toSet.isEmpty()) return
 
         val cleared = mutableListOf<Key>()
-        locker.withWriteLock {
+        changeLists { changed ->
             toSet.forEach { (key, values) ->
                 if (values.isEmpty()) {
-                    if (map.remove(key = key) != null) cleared.add(element = key)
+                    if (map.remove(key = key) == null) return@forEach
+                    cleared.add(element = key)
                 } else {
                     map[key] = values.toMutableList()
                 }
+                changed.add(element = key)
             }
         }
         cleared.forEach {
@@ -160,7 +185,7 @@ class MapWriteKeyValuesRepo<Key, Value>(
     private suspend fun removeValues(valuesToRemove: () -> Map<Key, List<Value>>) {
         val removed = mutableListOf<Pair<Key, Value>>()
         val cleared = mutableListOf<Key>()
-        locker.withWriteLock {
+        changeLists { changed ->
             valuesToRemove().forEach { (key, values) ->
                 val stored = map[key] ?: return@forEach
                 val matches = values.toSet()
@@ -169,11 +194,12 @@ class MapWriteKeyValuesRepo<Key, Value>(
                 }.mapTo(destination = removed) {
                     key to it
                 }
-                stored.removeAll(matches)
+                val modified = stored.removeAll(matches)
                 if (stored.isEmpty()) {
                     map.remove(key)
                     cleared.add(key)
                 }
+                if (modified || stored.isEmpty()) changed.add(element = key)
             }
         }
         removed.forEach {
@@ -197,9 +223,10 @@ class MapWriteKeyValuesRepo<Key, Value>(
 
     /** Drops the whole list for [k] and emits only [onDataCleared] when the key existed. */
     override suspend fun clear(k: Key) {
-        locker.withWriteLock {
-            map.remove(k)
-        } ?.also { _onDataCleared.emit(k) }
+        val cleared = changeLists { changed ->
+            map.remove(key = k) != null && changed.add(element = k)
+        }
+        if (cleared) _onDataCleared.emit(value = k)
     }
 
     /** Empties every list containing [v], reporting all its pairs and then the removed key. */

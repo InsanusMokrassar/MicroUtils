@@ -9,6 +9,7 @@ import dev.inmo.micro_utils.repos.MapCRUDRepo
 import dev.inmo.micro_utils.repos.MapKeyValueRepo
 import dev.inmo.micro_utils.repos.MapKeyValuesRepo
 import dev.inmo.micro_utils.repos.ReadMapCRUDRepo
+import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
 import dev.inmo.micro_utils.repos.cache.full.FullCRUDCacheRepo
 import dev.inmo.micro_utils.repos.cache.full.FullKeyValueCacheRepo
 import dev.inmo.micro_utils.repos.cache.full.FullKeyValuesCacheRepo
@@ -23,7 +24,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 
 /** Exercise the transition from a partial cache to a complete snapshot. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -147,9 +150,55 @@ class FullSnapshotTests {
         )
     }
 
-    /** A new list must remain visible even after its last notification has been processed. */
+    /** A failed confirmation must still invalidate an older copy waiting to be installed. */
     @Test
-    fun listCreationSurvivesDelayedSnapshot() = runTest {
+    fun failedConfirmationRejectsDelayedSnapshot() = runTest {
+        val data = MapKeyValueRepo<Int, Int>()
+        val release = CompletableDeferred<Unit>()
+        val failure = IllegalStateException("confirmation failed")
+        val source = object : KeyValueRepo<Int, Int> by data {
+            /** Let the write succeed without a subsequent single-key confirmation. */
+            override suspend fun get(k: Int): Int? = throw failure
+
+            /** Capture the empty map before inserting the key. */
+            override suspend fun getAll() = data.getAll().also {
+                release.await()
+            }
+        }
+        val repo = FullKeyValueCacheRepo(
+            kvRepo = source,
+            kvCache = MapKeyValueRepo(),
+            scope = backgroundScope,
+            skipStartInvalidate = true,
+        )
+
+        writeDuringLoad(
+            release = release,
+            read = {
+                assertEquals(
+                    expected = mapOf(pair = 1 to 10),
+                    actual = repo.getAll(),
+                )
+            },
+        ) {
+            assertSame(
+                expected = failure,
+                actual = assertFails {
+                    repo.set(toSet = mapOf(pair = 1 to 10))
+                },
+            )
+        }
+
+        assertEquals(
+            expected = 10,
+            actual = repo.get(k = 1),
+        )
+    }
+
+    /** Force the source response to arrive after the write and its notifications. */
+    private suspend fun TestScope.checkListCreationDuringLoad(
+        load: suspend FullKeyValuesCacheRepo<Int, Int>.() -> Unit,
+    ) {
         val data = MapKeyValuesRepo<Int, Int>()
         val release = CompletableDeferred<Unit>()
         val source = object : KeyValuesRepo<Int, Int> by data {
@@ -168,7 +217,7 @@ class FullSnapshotTests {
         writeDuringLoad(
             release = release,
             read = {
-                repo.getAll()
+                repo.load()
             },
         ) {
             repo.set(toSet = mapOf(pair = 1 to listOf(element = 1)))
@@ -186,6 +235,23 @@ class FullSnapshotTests {
             expected = 1L,
             actual = repo.count(),
         )
+    }
+
+    /** A new list must remain visible even after its last notification has been processed. */
+    @Test
+    fun listCreationSurvivesDelayedSnapshot() = runTest {
+        checkListCreationDuringLoad {
+            getAll()
+        }
+    }
+
+    /** A manual refresh must allow writes during loading and retry with their new revision. */
+    @OptIn(OverrideRequireManualInvalidation::class)
+    @Test
+    fun listCreationSurvivesDelayedInvalidation() = runTest {
+        checkListCreationDuringLoad {
+            invalidate()
+        }
     }
 
     /** ID and object pages must agree even when the source inserts IDs in descending order. */

@@ -19,6 +19,10 @@ import java.nio.file.StandardWatchEventKinds.*
 private inline val String.isAbsolute
     get() = startsWith(File.separator)
 
+/** Matches existing direct entries by path, excluding the directory itself and its parent. */
+private fun File.isDirectEntryOf(folder: File): Boolean =
+    name != "." && name != ".." && absoluteFile.parentFile == folder.absoluteFile && exists()
+
 /**
  * Exposes directory entries by name. Reads return live [File] paths and perform filesystem
  * operations on the caller's thread. Listings include subdirectories and treat a null listing as empty.
@@ -71,16 +75,16 @@ class FileReadKeyValueRepo internal constructor(
     }
 
     /**
-     * Checks the absolute parent path of [v] and whether it is a regular file.
+     * Matches [v] against direct entries, including subdirectories.
      *
-     * @return A page over the single file name for a match, or an empty result for any other path.
+     * @return A page over the matching entry name, or an empty result for any other path.
      */
     override suspend fun keys(
         v: File,
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<String> = locker.withReadAcquire(key = v.name.lockerStripe()) {
-        if (v.absoluteFile.parentFile != folder.absoluteFile || !v.isFile) {
+        if (!v.isDirectEntryOf(folder = folder)) {
             emptyPaginationResult(basePagination = pagination)
         } else {
             listOf(element = v.name).paginate(with = pagination)
@@ -114,6 +118,8 @@ class FileReadKeyValueRepo internal constructor(
  *
  * With observation enabled, one watcher listens for changes to direct entries and closes when
  * its coroutine stops. Local deletions are tracked to suppress their matching watcher events.
+ * Other deletions are reported only if the path is still absent after pending writes finish.
+ * A rapid external deletion and recreation can therefore appear as a replacement.
  * Creating or modifying a file through [set] can also trigger separate watcher notifications.
  * On Android, file watching requires API 26 or later.
  *
@@ -138,8 +144,22 @@ class FileWriteKeyValueRepo(
     /** Publishes removed entry names to current subscribers. */
     override val onValueRemoved: Flow<String> = _onValueRemoved.asSharedFlow()
 
-    /** Counts local deletions awaiting their filesystem events. Guard registration and deletion with the same lock. */
+    /** Counts pending watcher events from explicit deletions and the unlink step of successful replacements. */
     private var localDeletes: MutableMap<String, Int>? = null
+
+    /** Registers one deletion before releasing the entry lock. Writers on other keys share the counters. */
+    private fun recordLocalDelete(name: String) = synchronized(this) {
+        val pending = localDeletes ?: return@synchronized
+        pending[name] = (pending[name] ?: 0) + 1
+    }
+
+    /** Matches one event after the writer has finished, even if another write already removed the path. */
+    private fun consumeLocalDelete(name: String): Boolean = synchronized(this) {
+        val pending = localDeletes ?: return@synchronized false
+        val count = pending.remove(key = name) ?: return@synchronized false
+        if (count > 1) pending[name] = count - 1
+        true
+    }
 
     init {
         if (!folder.mkdirs() && !folder.exists()) {
@@ -150,8 +170,13 @@ class FileWriteKeyValueRepo(
                 val watcher = FileSystems.getDefault().newWatchService()
                 try {
                     val folderPath = folder.toPath()
-                    synchronized(this@FileWriteKeyValueRepo) {
-                        folderPath.register(watcher, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE)
+                    locker.withWriteLock {
+                        folderPath.register(
+                            watcher,
+                            ENTRY_CREATE,
+                            ENTRY_MODIFY,
+                            ENTRY_DELETE
+                        )
                         localDeletes = mutableMapOf()
                     }
                     while (isActive) {
@@ -171,13 +196,10 @@ class FileWriteKeyValueRepo(
                                     }
                                 }
                                 ENTRY_DELETE -> {
-                                    val local = synchronized(this@FileWriteKeyValueRepo) {
-                                        val pending = localDeletes ?: return@synchronized false
-                                        val count = pending.remove(key = relativePath) ?: return@synchronized false
-                                        if (count > 1) pending[relativePath] = count - 1
-                                        true
+                                    val removed = locker.withReadAcquire(key = relativePath.lockerStripe()) {
+                                        !consumeLocalDelete(name = relativePath) && !file.exists()
                                     }
-                                    if (!local) _onValueRemoved.emit(relativePath)
+                                    if (removed) _onValueRemoved.emit(value = relativePath)
                                 }
                             }
                         }
@@ -197,6 +219,7 @@ class FileWriteKeyValueRepo(
     /**
      * Starts one copy per entry. Independent names can proceed together. A source inside
      * this directory takes the global lock so another copy cannot replace it while in use.
+     * A successful overwrite accounts for the deletion performed by [File.copyTo].
      * A successful copy or a self-assignment emits its path after releasing the lock.
      */
     override suspend fun set(toSet: Map<String, File>) = coroutineScope {
@@ -209,10 +232,12 @@ class FileWriteKeyValueRepo(
                 val from = source.canonicalFile
                 val copy = {
                     if (from != file.canonicalFile) {
+                        val replacing = file.exists()
                         source.copyTo(
                             target = file,
                             overwrite = true
                         )
+                        if (replacing) recordLocalDelete(name = name)
                     }
                     check(value = file.exists()) {
                         "Can't create file $file with new content"
@@ -231,13 +256,11 @@ class FileWriteKeyValueRepo(
         }
     }
 
-    /** Keeps the deletion and watcher accounting indivisible. The caller owns the entry lock. */
-    private fun deleteEntry(file: File): Boolean = synchronized(this) {
-        if (!file.delete()) return@synchronized false
-        localDeletes?.let { pending ->
-            pending[file.name] = (pending[file.name] ?: 0) + 1
-        }
-        true
+    /** Records successful deletions under the caller's entry or directory write lock. */
+    private fun deleteEntry(file: File): Boolean {
+        if (!file.delete()) return false
+        recordLocalDelete(name = file.name)
+        return true
     }
 
     /** Serializes each deletion with copies to that name. Only successful deletions emit. */
@@ -255,27 +278,27 @@ class FileWriteKeyValueRepo(
         }
     }
 
-    /** Checks each direct child and deletes it under the same write lock. */
+    /** Deletes direct entries under their write locks. Non-empty directories remain intact. */
     override suspend fun unsetWithValues(toUnset: List<File>) {
         toUnset.forEach { file ->
             val deleted = locker.withWriteLock(key = file.name.lockerStripe()) {
-                file.absoluteFile.parentFile == folder.absoluteFile && file.isFile && deleteEntry(file = file)
+                file.isDirectEntryOf(folder = folder) && deleteEntry(file = file)
             }
             if (deleted) _onValueRemoved.emit(value = file.name)
         }
     }
 
-    /** Excludes other repository operations across listing and deletion, then publishes the removed names. */
+    /** Clears subtrees under the global lock and accounts for each direct deletion in the watcher. */
     internal suspend fun clearDirectory() {
         locker.withWriteLock {
             folder.listFiles().orEmpty().mapNotNull { file ->
                 if (file.isDirectory) {
-                    file.deleteRecursively()
-                    null
-                } else {
-                    file.name.takeIf {
-                        deleteEntry(file = file)
+                    file.listFiles().orEmpty().forEach {
+                        it.deleteRecursively()
                     }
+                }
+                file.name.takeIf {
+                    deleteEntry(file = file)
                 }
             }
         }.forEach {
@@ -318,7 +341,7 @@ class FileKeyValueRepo private constructor(
         )
     )
 
-    /** Recursively removes children on [Dispatchers.IO] and reports regular file deletions after unlocking. */
+    /** Recursively removes children on [Dispatchers.IO] and reports each removed direct entry after unlocking. */
     override suspend fun clear() = withContext(context = Dispatchers.IO) {
         writer.clearDirectory()
     }

@@ -67,9 +67,37 @@ class KtorRepositoryTransportTests {
             flow = flowOf(value = "key" to source)
         )
         includeWebsocketHandling(
+            suburl = "onValueRemoved",
+            flow = flowOf(value = "removed-$source")
+        )
+        includeWebsocketHandling(
             suburl = "newObjectsFlow",
             flow = flowOf(value = source)
         )
+        includeWebsocketHandling(
+            suburl = "updatedObjectsFlow",
+            flow = flowOf(value = "updated-$source")
+        )
+        includeWebsocketHandling(
+            suburl = "deletedObjectsIdsFlow",
+            flow = flowOf(value = "deleted-$source")
+        )
+
+        // KVs sends a pair on removal, while KV sends only the key.
+        route(path = "/lists") {
+            includeWebsocketHandling(
+                suburl = "onNewValue",
+                flow = flowOf(value = "key" to source)
+            )
+            includeWebsocketHandling(
+                suburl = "onValueRemoved",
+                flow = flowOf(value = "key" to "removed-$source")
+            )
+            includeWebsocketHandling(
+                suburl = "onDataCleared",
+                flow = flowOf(value = "cleared-$source")
+            )
+        }
     }
 
     /** Runs one bounded check and closes both ends of the connection even on assertion failure. */
@@ -409,7 +437,7 @@ class KtorRepositoryTransportTests {
         )
         val kvs = KtorKeyValuesRepoClient<String, String>(
             baseUrl = base,
-            subpart = "nested",
+            subpart = "nested/lists",
             httpClient = this,
             contentType = ContentType.Application.Json,
             keySerializer = {
@@ -421,14 +449,36 @@ class KtorRepositoryTransportTests {
         )
 
         assertEquals(
-            expected = List(size = 3) {
-                "nested"
-            },
+            expected = listOf(
+                "nested",
+                "updated-nested",
+                "deleted-nested"
+            ),
             actual = listOf(
                 crud.newObjectsFlow.first(),
-                kv.onNewValue.first().second,
-                kvs.onNewValue.first().second
+                crud.updatedObjectsFlow.first(),
+                crud.deletedObjectsIdsFlow.first()
             )
+        )
+        assertEquals(
+            expected = "key" to "nested",
+            actual = kv.onNewValue.first()
+        )
+        assertEquals(
+            expected = "removed-nested",
+            actual = kv.onValueRemoved.first()
+        )
+        assertEquals(
+            expected = "key" to "nested",
+            actual = kvs.onNewValue.first()
+        )
+        assertEquals(
+            expected = "key" to "removed-nested",
+            actual = kvs.onValueRemoved.first()
+        )
+        assertEquals(
+            expected = "cleared-nested",
+            actual = kvs.onDataCleared.first()
         )
     }
 }

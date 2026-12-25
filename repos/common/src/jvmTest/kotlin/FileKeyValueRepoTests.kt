@@ -139,7 +139,62 @@ class FileKeyValueRepoTests {
         assertTrue(actual = missing.results.isEmpty())
     }
 
-    /** R33. Clearing files also notifies subscribers when the OS observer is disabled. */
+    /** Directories match by path. Only empty direct children can be removed by value. */
+    @Test
+    fun matchAndRemoveDirectDirectories() = inDirectory { dir ->
+        val repo = FileKeyValueRepo(folder = dir)
+        val empty = dir.resolve(relative = "empty")
+        val parent = dir.resolve(relative = "parent")
+        val nested = parent.resolve(relative = "nested")
+        val sibling = dir.parentFile.resolve(relative = "sibling")
+        check(value = empty.mkdir() && nested.mkdirs() && sibling.mkdir())
+        val page = FirstPagePagination(size = 1)
+        for (child in listOf(
+            empty,
+            parent
+        )) {
+            assertEquals(
+                expected = listOf(element = child.name),
+                actual = repo.keys(
+                    v = child,
+                    pagination = page
+                ).results
+            )
+        }
+
+        val unrelated = listOf(
+            dir.resolve(relative = "."),
+            dir.resolve(relative = ".."),
+            nested,
+            sibling
+        )
+        for (path in unrelated) {
+            assertTrue(
+                actual = repo.keys(
+                    v = path,
+                    pagination = page
+                ).results.isEmpty()
+            )
+        }
+
+        val removed = mutableListOf<String>()
+        val listener = CoroutineScope(context = Dispatchers.Unconfined).launch {
+            repo.onValueRemoved.toList(destination = removed)
+        }
+        try {
+            repo.unsetWithValues(toUnset = unrelated + parent + empty + empty)
+        } finally {
+            listener.cancelAndJoin()
+        }
+        assertFalse(actual = empty.exists())
+        assertTrue(actual = nested.isDirectory && sibling.isDirectory)
+        assertEquals(
+            expected = listOf(element = empty.name),
+            actual = removed
+        )
+    }
+
+    /** R33. Clearing a tree reports each direct entry once even when the OS observer is disabled. */
     @Test
     fun R33ClearPublishesEachRemoval() = inDirectory { dir ->
         val repo = FileKeyValueRepo(folder = dir)
@@ -150,6 +205,9 @@ class FileKeyValueRepoTests {
         keys.forEach {
             dir.resolve(relative = it).writeText(text = it)
         }
+        val tree = dir.resolve(relative = "tree")
+        check(value = tree.mkdir())
+        tree.resolve(relative = "nested").writeText(text = "contents")
         val removed = mutableListOf<String>()
         val job = CoroutineScope(context = Dispatchers.Unconfined).launch {
             repo.onValueRemoved.toList(destination = removed)
@@ -161,13 +219,14 @@ class FileKeyValueRepoTests {
             job.cancelAndJoin()
         }
 
+        assertFalse(actual = tree.exists())
         assertEquals(
-            expected = keys,
+            expected = keys + tree.name,
             actual = removed.sorted()
         )
     }
 
-    /** R33. Use external deletions as barriers around both local operations and a later external deletion. */
+    /** R33. External markers separate overwrites, recursive clearing and actual file deletions. */
     @Test
     fun R33WatcherReportsEachDeletionOnce() = inDirectory { dir ->
         val watcher = Job()
@@ -198,7 +257,29 @@ class FileKeyValueRepoTests {
         try {
             withTimeout(timeMillis = 5_000L) {
                 assertTrue(actual = drainUntilMarker().isEmpty())
+                val tree = dir.resolve(relative = "tree")
+                check(value = tree.mkdir())
+                tree.resolve(relative = "nested").writeText(text = "contents")
+                repo.clear()
+                assertEquals(
+                    expected = listOf(element = tree.name),
+                    actual = drainUntilMarker()
+                )
+
+                val source = dir.parentFile.resolve(relative = "source")
+                source.writeText(text = "replacement")
                 target.writeText(text = "one")
+                repeat(times = 20) {
+                    repo.set(
+                        k = target.name,
+                        v = source
+                    )
+                }
+                assertEquals(
+                    expected = emptyList(),
+                    actual = drainUntilMarker()
+                )
+
                 repo.clear()
                 target.writeText(text = "two")
                 repo.unset(toUnset = listOf(element = target.name))
@@ -228,6 +309,60 @@ class FileKeyValueRepoTests {
             expected = listOf(element = target.name),
             actual = removed
         )
+    }
+
+    /** Delay the watcher until a replacement and the following external deletion have both finished. */
+    @Test
+    fun delayedWatcherReportsOnlyTheFinalDeletion() = inDirectory { dir ->
+        val watcher = Job()
+        val scope = CoroutineScope(context = watcher + Dispatchers.Unconfined)
+        val repo = FileKeyValueRepo(
+            folder = dir,
+            filesChangedProcessingScope = scope
+        )
+        val events = Channel<String>()
+        scope.launch {
+            repo.onValueRemoved.collect {
+                events.send(element = it)
+            }
+        }
+
+        fun mark(name: String) {
+            val marker = dir.resolve(relative = name)
+            check(value = marker.createNewFile() && marker.delete())
+        }
+
+        try {
+            withTimeout(timeMillis = 5_000L) {
+                // The first event suspends the subscriber and the second suspends the watcher.
+                mark(name = "first")
+                mark(name = "second")
+                val source = dir.parentFile.resolve(relative = "source")
+                source.writeText(text = "new")
+                val target = dir.resolve(relative = "target")
+                target.writeText(text = "old")
+                repo.set(
+                    k = target.name,
+                    v = source
+                )
+                check(value = target.delete())
+                mark(name = "last")
+
+                assertEquals(
+                    expected = listOf(
+                        "first",
+                        "second",
+                        target.name,
+                        "last"
+                    ),
+                    actual = List(size = 4) {
+                        events.receive()
+                    }
+                )
+            }
+        } finally {
+            watcher.cancelAndJoin()
+        }
     }
 
     /** R45. Wait for successive external changes and cancel while the watcher is waiting again. */

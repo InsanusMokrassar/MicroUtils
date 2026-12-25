@@ -24,39 +24,61 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
+/** Exercise real HTTP requests with the local server's change streams already available. */
 class KtorCRUDRepoTests : CommonCRUDRepoTests() {
+    /** Server storage and the event source for this test instance. */
+    private val source = MapCRUDRepo<Registered, String, New>(
+        updateCallback = { new, id, _ ->
+            Registered(
+                id = id,
+                data = new.data
+            )
+        }
+    ) {
+        val id = uuid4().toString()
+        id to Registered(
+            id = id,
+            data = it.data
+        )
+    }
+
+    /** The bound port is chosen by the OS to allow independent test processes. */
     private var engine: EmbeddedServer<*, *>? = null
 
+    /** Use the same client for all requests within a test. */
+    private val httpClient = KtorRepoTestsHelper.client()
+
+    /** Start the requested routes before constructing the client. */
     @BeforeTest
     fun beforeTest() {
-        engine = KtorRepoTestsHelper.beforeTest {
-            configureCRUDRepoRoutes(
-                MapCRUDRepo<Registered, String, New>(
-                    { new, id, old ->
-                        Registered(id, new.data)
-                    }
-                ) {
-                    val id = uuid4().toString()
-                    id to Registered(id, it.data)
-                }
-            ) {
+        engine = KtorRepoTestsHelper.beforeTest(port = 0) {
+            configureCRUDRepoRoutes(originalRepo = source) {
                 it
             }
         }
     }
+
+    /** Tear down both ends of the connection after every test. */
     @AfterTest
     fun afterTest() {
-        engine ?.let(KtorRepoTestsHelper::afterTest)
+        httpClient.close()
+        engine?.let(KtorRepoTestsHelper::afterTest)
     }
 
+    /** WebSocket transport is exercised independently by [KtorRepositoryTransportTests]. */
     override val repoCreator: suspend () -> CRUDRepo<Registered, String, New> = {
+        val port = requireNotNull(value = engine).engine.resolvedConnectors().single().port
         KtorCRUDRepoClient<Registered, String, New>(
-            "http://127.0.0.1:23456",
-            KtorRepoTestsHelper.client(),
-            ContentType.Application.Json
-        ) {
-            it
-        }
+            baseUrl = "http://127.0.0.1:$port",
+            httpClient = httpClient,
+            contentType = ContentType.Application.Json,
+            newObjectsFlow = source.newObjectsFlow,
+            updatedObjectsFlow = source.updatedObjectsFlow,
+            deletedObjectsIdsFlow = source.deletedObjectsIdsFlow,
+            idSerializer = {
+                it
+            }
+        )
     }
 
     @Test
@@ -73,7 +95,7 @@ class KtorCRUDRepoTests : CommonCRUDRepoTests() {
             }
             val server = io.ktor.server.engine.embeddedServer(
                 CIO,
-                34568,
+                0,
                 "127.0.0.1"
             ) {
                 install(ContentNegotiation) {
@@ -100,7 +122,7 @@ class KtorCRUDRepoTests : CommonCRUDRepoTests() {
                 }
             }
             val crudClient = KtorCRUDRepoClient<ComplexData, Int, SimpleData>(
-                "http://127.0.0.1:34568",
+                "http://127.0.0.1:${server.engine.resolvedConnectors().single().port}",
                 client,
                 ContentType.Application.Json
             ) {
@@ -126,6 +148,7 @@ class KtorCRUDRepoTests : CommonCRUDRepoTests() {
 
             assertEquals(map, crudClient.getAll())
 
+            client.close()
             server.stop()
         }
     }

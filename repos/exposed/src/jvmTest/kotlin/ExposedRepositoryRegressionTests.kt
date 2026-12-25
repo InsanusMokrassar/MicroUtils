@@ -119,7 +119,7 @@ class ExposedRepositoryRegressionTests {
         )
     }
 
-    /** A burst longer than the merge buffer must preserve duplicate assignments during a filtered scan. */
+    /** Each key produces one assignment even if its list is longer than the source buffer. */
     @Test
     fun assignmentSubscriberCanReadFilteredKeysDuringBatch() = runTest {
         val repo = publicRepo(eventCapacity = 1).asKeyValueRepo()
@@ -128,8 +128,8 @@ class ExposedRepositoryRegressionTests {
         }
         val other = listOf(element = "y")
         val observed = mutableListOf<Pair<String, List<String>>>()
-        val listener = launch(start = CoroutineStart.UNDISPATCHED) {
-            repo.onNewValue.take(count = repeated.size + 1).collect { change ->
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.onNewValue.collect { change ->
                 if (observed.isEmpty()) {
                     val page = repo.keys(
                         v = repeated,
@@ -151,14 +151,189 @@ class ExposedRepositoryRegressionTests {
                     "b" to other,
                 ),
             )
+            testScheduler.runCurrent()
+        }
+        assertEquals(
+            expected = listOf(
+                "a" to repeated,
+                "b" to other,
+            ),
+            actual = observed,
+        )
+    }
+
+    /** A subscriber that reads a page during an oversized batch must receive every assignment. */
+    @Test
+    fun subscriberCanReadDuringManyAssignments() = runTest {
+        val repo = publicRepo(eventCapacity = 1).asKeyValueRepo()
+        val data = (1..129).associate {
+            it.toString() to listOf(element = "x")
+        }
+        val observed = mutableListOf<Pair<String, List<String>>>()
+        val listener = launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.onNewValue.take(count = data.size).collect {
+                if (observed.isEmpty()) {
+                    val page = repo.values(pagination = FirstPagePagination(size = 1))
+                    assertEquals(
+                        expected = data.size.toLong(),
+                        actual = page.objectsNumber,
+                    )
+                }
+                observed.add(element = it)
+            }
+        }
+        withTimeout(timeMillis = 1000L) {
+            repo.set(toSet = data)
             listener.join()
         }
         assertEquals(
-            expected = List(size = repeated.size) {
-                "a" to repeated
-            } + ("b" to other),
+            expected = data.toList(),
             actual = observed,
         )
+    }
+
+    /** Preserve each completed assignment while collectors lag behind direct and adapted writes. */
+    @Test
+    fun adapterReportsStoredListsOncePerOperation() = runTest {
+        for (source in listOf(
+            publicRepo(eventCapacity = 1),
+            ExposedKeyValuesRepoTests.Repo(database = db),
+        )) {
+            val repo = source.asKeyValueRepo()
+            val first = listOf(element = "x")
+            val next = listOf(
+                "x",
+                "y",
+                "x",
+            )
+            repo.set(toSet = mapOf(pair = "a" to first))
+            val assigned = mutableListOf<Pair<String, List<String>>>()
+            val removed = mutableListOf<String>()
+            backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                repo.onNewValue.toList(destination = assigned)
+            }
+            backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                repo.onValueRemoved.toList(destination = removed)
+            }
+
+            repo.set(toSet = mapOf(pair = "a" to next))
+            source.set(toSet = mapOf(pair = "a" to next))
+            source.removeWithValue(v = "x")
+            repo.unset(
+                toUnset = listOf(
+                    "a",
+                    "a",
+                    "missing",
+                )
+            )
+            source.add(toAdd = mapOf(pair = "a" to first))
+            source.clear(k = "missing")
+            testScheduler.runCurrent()
+
+            assertEquals(
+                expected = listOf(
+                    "a" to next,
+                    "a" to next,
+                    "a" to listOf(element = "y"),
+                    "a" to first,
+                ),
+                actual = assigned,
+            )
+            assertEquals(
+                expected = listOf(element = "a"),
+                actual = removed,
+            )
+        }
+    }
+
+    /** A failed insert after a committed clear must report the deletion without a replacement. */
+    @Test
+    fun failedPublicReplacementPublishesOnlyCommittedChanges() = runTest {
+        val source = publicRepo()
+        val repo = source.asKeyValueRepo()
+        repo.set(toSet = mapOf(pair = "a" to listOf(element = "x")))
+        transaction(db = db) {
+            exec(stmt = "CREATE TRIGGER reject_insert BEFORE INSERT ON pairs BEGIN SELECT RAISE(ABORT, 'rejected'); END")
+        }
+        val changes = mutableListOf<Map<String, List<String>?>>()
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            source.onListsChanged.toList(destination = changes)
+        }
+
+        assertFailsWith<SQLException> {
+            repo.set(toSet = mapOf(pair = "a" to listOf(element = "y")))
+        }
+        testScheduler.runCurrent()
+        assertNull(actual = repo.get(k = "a"))
+        assertEquals(
+            expected = listOf(element = mapOf<String, List<String>?>(pair = "a" to null)),
+            actual = changes,
+        )
+    }
+
+    /** A skipped insert cannot be mistaken for an equal assignment that required no SQL write. */
+    @Test
+    fun ignoredInsertDoesNotReportAnAssignment() = runTest {
+        val source = publicRepo()
+        val values = listOf(element = "x")
+        source.add(toAdd = mapOf(pair = "a" to values))
+        transaction(db = db) {
+            exec(stmt = "CREATE TRIGGER skip_insert BEFORE INSERT ON pairs BEGIN SELECT RAISE(IGNORE); END")
+        }
+        val changes = mutableListOf<Map<String, List<String>?>>()
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            source.onListsChanged.toList(destination = changes)
+        }
+        source.set(
+            toSet = mapOf(
+                "a" to values,
+                "b" to values,
+            ),
+        )
+        testScheduler.runCurrent()
+        assertEquals(
+            expected = listOf(element = mapOf<String, List<String>?>(pair = "a" to values)),
+            actual = changes,
+        )
+        assertFalse(actual = source.contains(k = "b"))
+    }
+
+    /** A key retained by a trigger is neither removed nor assigned by a clear. */
+    @Test
+    fun clearWithValueReportsOnlyChangedKeys() = runTest {
+        for (source in listOf(
+            publicRepo(),
+            ExposedKeyValuesRepoTests.Repo(database = db),
+        )) {
+            val values = listOf(element = "x")
+            source.add(
+                toAdd = mapOf(
+                    "a" to values,
+                    "b" to values,
+                ),
+            )
+            transaction(db = db) {
+                exec(
+                    stmt = "CREATE TRIGGER keep_${source.tableName} BEFORE DELETE ON ${source.tableName} " +
+                        "WHEN OLD.${source.keyColumn.name} = 'a' BEGIN SELECT RAISE(IGNORE); END",
+                )
+            }
+            val changes = mutableListOf<Map<String, List<String>?>>()
+            backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                requireNotNull(value = source.onListsChanged).toList(destination = changes)
+            }
+            source.clearWithValue(v = "x")
+            testScheduler.runCurrent()
+
+            assertEquals(
+                expected = mapOf(pair = "a" to values),
+                actual = source.getAll(),
+            )
+            assertEquals(
+                expected = listOf(element = mapOf<String, List<String>?>(pair = "b" to null)),
+                actual = changes,
+            )
+        }
     }
 
     /** R26. The reverse traversal includes an incomplete last page and reverses each list independently. */

@@ -1,209 +1,167 @@
 package dev.inmo.micro_utils.repos.common.tests
 
 import com.benasher44.uuid.uuid4
-import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.repos.CRUDRepo
 import dev.inmo.micro_utils.repos.create
 import dev.inmo.micro_utils.repos.deleteById
-import korlibs.time.seconds
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.TestResult
 import kotlinx.serialization.Serializable
-import kotlin.test.*
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
+/**
+ * Registers CRUD scenarios for implementations that create records with distinct string IDs.
+ * A fixture may pair a reader and a writer over the same storage.
+ */
 abstract class CommonCRUDRepoTests : CommonRepoTests<CRUDRepo<CommonCRUDRepoTests.Registered, String, CommonCRUDRepoTests.New>>() {
+    /**
+     * Creation or replacement input.
+     *
+     * @property data Payload to store without modification.
+     */
     @Serializable
     data class New(
         val data: String
     )
+
+    /**
+     * Stored object returned by queries and change events.
+     *
+     * @property id Repository-assigned identifier, retained across updates.
+     * @property data Most recently written payload.
+     */
     @Serializable
     data class Registered(
         val id: String,
         val data: String
     )
 
-    @Test
-    fun getsObjectsByPagination() = runTest {
-        val repo = repoCreator()
-        val created = repo.create(listOf(New("first"), New("second")))
-
-        val firstPage = repo.getByPagination(Pagination(0, 1))
-        val secondPage = repo.getByPagination(Pagination(1, 1))
-
-        assertEquals(created.toSet(), setOf(firstPage.results.single(), secondPage.results.single()))
-        assertEquals(2L, secondPage.objectsNumber)
+    /** Seed the reader through the creation operation of the same fixture. */
+    private fun read(test: suspend ReadCRUDRepoTests.() -> Unit): TestResult = contract { repo ->
+        ReadCRUDRepoTests(
+            reader = repo,
+            seed = repo::create
+        ).test()
     }
 
-    @Test
-    fun getsIdsByPagination() = runTest {
-        val repo = repoCreator()
-        val created = repo.create(listOf(New("first"), New("second")))
-
-        val firstPage = repo.getIdsByPagination(Pagination(0, 1))
-        val secondPage = repo.getIdsByPagination(Pagination(1, 1))
-
-        assertEquals(created.map { it.id }.toSet(), setOf(firstPage.results.single(), secondPage.results.single()))
-        assertEquals(2L, secondPage.objectsNumber)
+    /** Verify writes through the fixture's read interface and event streams. */
+    private fun write(test: suspend WriteCRUDRepoTests.() -> Unit): TestResult = contract { repo ->
+        WriteCRUDRepoTests(
+            writer = repo,
+            reader = repo
+        ).test()
     }
 
+    /** Checks object pages in repository order. */
     @Test
-    fun getsObjectById() = runTest {
-        val repo = repoCreator()
-        val created = repo.create(listOf(New("first"))).single()
+    fun getsObjectsByPagination() = read(test = ReadCRUDRepoTests::getsObjectsByPagination)
 
-        assertEquals(created, repo.getById(created.id))
-        assertNull(repo.getById("missing"))
-    }
-
+    /** Checks ID pages against the corresponding objects. */
     @Test
-    fun checksWhetherIdExists() = runTest {
-        val repo = repoCreator()
-        val created = repo.create(listOf(New("first"))).single()
+    fun getsIdsByPagination() = read(test = ReadCRUDRepoTests::getsIdsByPagination)
 
-        assertTrue(repo.contains(created.id))
-        assertFalse(repo.contains("missing"))
-    }
-
+    /** Checks lookup by present and absent ID. */
     @Test
-    fun getsAllObjects() = runTest {
-        val repo = repoCreator()
-        val created = repo.create(listOf(New("first"), New("second")))
+    fun getsObjectById() = read(test = ReadCRUDRepoTests::getsObjectById)
 
-        assertEquals(created.associateBy { it.id }, repo.getAll())
-    }
-
+    /** Checks membership by present and absent ID. */
     @Test
-    fun countsObjects() = runTest {
-        val repo = repoCreator()
-        assertEquals(0L, repo.count())
+    fun checksWhetherIdExists() = read(test = ReadCRUDRepoTests::checksWhetherIdExists)
 
-        repo.create(listOf(New("first"), New("second")))
-
-        assertEquals(2L, repo.count())
-    }
-
+    /** Checks empty and populated ID mappings. */
     @Test
-    fun createsObjects() = runTest {
-        val repo = repoCreator()
+    fun getsAllObjects() = read(test = ReadCRUDRepoTests::getsAllObjects)
 
-        val created = repo.create(listOf(New("first"), New("second")))
-
-        assertEquals(listOf("first", "second"), created.map { it.data }.sorted())
-        created.forEach { assertEquals(it, repo.getById(it.id)) }
-    }
-
+    /** Checks counts before and after creation. */
     @Test
-    fun updatesObjectById() = runTest {
-        val repo = repoCreator()
-        val created = repo.create(listOf(New("first"))).single()
-        val expected = created.copy(data = "updated")
+    fun countsObjects() = read(test = ReadCRUDRepoTests::countsObjects)
 
-        assertEquals(expected, repo.update(created.id, New("updated")))
-        assertEquals(expected, repo.getById(created.id))
-        assertNull(repo.update("missing", New("updated")))
-    }
-
+    /** Checks creations and empty input. */
     @Test
-    fun updatesObjectsInBatch() = runTest {
-        val repo = repoCreator()
-        val (first, second) = repo.create(listOf(New("first"), New("second")))
-        val expected = listOf(first.copy(data = "updated first"), second.copy(data = "updated second"))
+    fun createsObjects() = write(test = WriteCRUDRepoTests::createsObjects)
 
-        val updated = repo.update(listOf(first.id to New("updated first"), second.id to New("updated second")))
+    /** Checks single updates with present and missing IDs. */
+    @Test
+    fun updatesObjectById() = write(test = WriteCRUDRepoTests::updatesObjectById)
 
-        assertEquals(expected.sortedBy { it.id }, updated.sortedBy { it.id })
-        assertEquals(expected.associateBy { it.id }, repo.getAll())
-    }
+    /** Checks batch updates with missing IDs and empty input. */
+    @Test
+    fun updatesObjectsInBatch() = write(test = WriteCRUDRepoTests::updatesObjectsInBatch)
 
     /** R43. A batch returns just the stored final object for a repeated ID. */
     @Test
-    fun R43RepeatedIdReturnsFinalObject() = runTest {
-        val repo = repoCreator()
-        val created = repo.create(values = listOf(element = New(data = "old"))).single()
-        val expected = created.copy(data = "two")
-        val updated = repo.update(
-            values = listOf(
-                created.id to New(data = "one"),
-                created.id to New(data = "two")
+    fun R43RepeatedIdReturnsFinalObject() = write(test = WriteCRUDRepoTests::R43RepeatedIdReturnsFinalObject)
+
+    /** Checks deletion of existing, missing and repeated IDs. */
+    @Test
+    fun deletesObjectsByIds() = write(test = WriteCRUDRepoTests::deletesObjectsByIds)
+
+    /** Repeatedly create and replace individual objects, checking every lookup and both complete mappings. */
+    @Test
+    fun creatingWorksProperly() = contract { repo ->
+        val created = List(size = testSequencesSize) { index ->
+            val input = New(data = "$index-${uuid4()}")
+            val item = repo.create(input).single()
+            assertEquals(
+                expected = input.data,
+                actual = item.data
             )
-        )
-
+            assertEquals(
+                expected = item,
+                actual = repo.getById(id = item.id)
+            )
+            item
+        }
         assertEquals(
-            expected = listOf(element = expected),
-            actual = updated
+            expected = created.associateBy(keySelector = Registered::id),
+            actual = repo.getAll()
         )
+
+        val updated = created.mapIndexed { index, item ->
+            val input = New(data = "$index-${uuid4()}")
+            val replacement = repo.update(
+                id = item.id,
+                value = input
+            ) ?: error(message = "Unable to update $item")
+            assertEquals(
+                expected = item.copy(data = input.data),
+                actual = replacement
+            )
+            assertEquals(
+                expected = replacement,
+                actual = repo.getById(id = replacement.id)
+            )
+            replacement
+        }
         assertEquals(
-            expected = expected,
-            actual = repo.getById(id = created.id)
+            expected = updated.associateBy(keySelector = Registered::id),
+            actual = repo.getAll()
         )
     }
 
+    /** Delete a batch one object at a time until no ID remains. */
     @Test
-    fun deletesObjectsByIds() = runTest {
-        val repo = repoCreator()
-        val (first, second, third) = repo.create(listOf(New("first"), New("second"), New("third")))
-
-        repo.deleteById(listOf(first.id, second.id))
-
-        assertEquals(mapOf(third.id to third), repo.getAll())
-    }
-
-    @Test
-    fun creatingWorksProperly() = runTest(timeout = 240.seconds) {
-        val crudRepo = repoCreator()
-        val testData = (0 until testSequencesSize).map {
-            ("$it-" + uuid4().toString())
+    fun removingWorksProperly() = contract { repo ->
+        val inputs = List(size = testSequencesSize) {
+            New(data = "$it-${uuid4()}")
         }
-        val updatedTestData = (0 until 1000).map {
-            ("$it-" + uuid4().toString())
+        val created = repo.create(values = inputs)
+        assertEquals(
+            expected = testSequencesSize,
+            actual = created.size
+        )
+        for (item in created) {
+            assertEquals(
+                expected = item,
+                actual = repo.getAll()[item.id]
+            )
+            repo.deleteById(item.id)
+            assertFalse(actual = repo.contains(id = item.id))
         }
-
-        val registereds = testData.map {
-            val created = crudRepo.create(New(it)).first()
-            assertEquals(it, created.data)
-            assertEquals(crudRepo.getById(created.id), created)
-            created
-        }
-
-        crudRepo.getAll().forEach { (id, value) ->
-            assertTrue {
-                registereds.first {
-                    it.id == id
-                } == value
-            }
-        }
-        val updatedRegistereds = registereds.mapIndexed { i, it ->
-            val updated = crudRepo.update(it.id, New(updatedTestData[i])) ?: error("Unable to update data for $it")
-            assertEquals(updatedTestData[i], updated.data)
-            assertEquals(crudRepo.getById(updated.id), updated)
-            updated
-        }
-        crudRepo.getAll().forEach { (id, value) ->
-            assertTrue {
-                updatedRegistereds.first {
-                    it.id == id
-                } == value
-            }
-        }
-    }
-    @Test
-    fun removingWorksProperly() = runTest {
-        val crudRepo = repoCreator()
-        val testData = (0 until testSequencesSize).map {
-            (it.toString() + uuid4().toString())
-        }
-        val registereds = crudRepo.create(testData.map { New(it) })
-
-        registereds.forEach {
-            val id = it.id
-            assertTrue {
-                crudRepo.getAll()[id] == it
-            }
-
-            crudRepo.deleteById(id)
-            assertFalse {
-                crudRepo.contains(id)
-            }
-        }
-        assertEquals(0, crudRepo.count())
+        assertEquals(
+            expected = 0L,
+            actual = repo.count()
+        )
     }
 }

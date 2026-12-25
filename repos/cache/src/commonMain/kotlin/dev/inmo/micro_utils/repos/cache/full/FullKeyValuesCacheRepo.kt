@@ -9,9 +9,7 @@ import dev.inmo.micro_utils.pagination.*
 import dev.inmo.micro_utils.pagination.utils.*
 import dev.inmo.micro_utils.repos.*
 import dev.inmo.micro_utils.repos.annotations.OverrideRequireManualInvalidation
-import dev.inmo.micro_utils.repos.cache.util.ActualizeAllClearMode
 import dev.inmo.micro_utils.repos.cache.util.PARTIAL_KVS_CACHE_WARNING
-import dev.inmo.micro_utils.repos.cache.util.actualizeAll
 import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
 import dev.inmo.micro_utils.repos.cache.util.refreshCacheKeys
 import dev.inmo.micro_utils.repos.cache.util.removeCachedValues
@@ -22,8 +20,9 @@ import kotlinx.coroutines.Dispatchers
 
 /**
  * Caches complete lists for individual keys and tracks separately whether all keys have been
- * loaded. Whole-map reads and key pages can load a complete snapshot. The total value count
- * always comes from the source. This reader alone cannot observe external changes.
+ * loaded. Failed updates disable individual hits until a whole-map read, key page or explicit
+ * reload installs a complete snapshot. The total value count always comes from the source.
+ * This reader alone cannot observe external changes.
  *
  * @param parentRepo Supplies current lists, key pages and the total number of values.
  * @param kvCache Stores one forward-ordered list per key and must retain every key.
@@ -35,8 +34,8 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
     kvCache: KeyValueRepo<Key, List<Value>>,
     protected val locker: SmartRWLocker = SmartRWLocker(),
 ) : ReadKeyValuesRepo<Key, Value>, FullCacheRepo {
-    /** Coordinates complete list loads with individual updates through [kvCache]. */
-    private val snapshot = FullCacheSnapshot(
+    /** Coordinates complete list loads with individual updates and failed write confirmations. */
+    internal val snapshot = FullCacheSnapshot(
         storage = kvCache,
         locker = locker,
         load = {
@@ -65,22 +64,40 @@ open class FullReadKeyValuesCacheRepo<Key,Value>(
             kvCache.actualize(it)
         }
     }
-    /** Use [doOrTakeAndActualize] and hold the write lock only for [actualize] after a cache miss. */
+
+    /** Read under [locker] before a miss and again before installing its result. */
+    protected val cacheRevision: Long
+        get() = snapshot.revision
+
+    /** Never let a delayed miss overwrite an intervening write or a recovered snapshot. */
     protected suspend inline fun <T> doOrTakeAndActualizeWithWriteLock(
         action: KeyValueRepo<Key, List<Value>>.() -> Optional<T>,
         actionElse: ReadKeyValuesRepo<Key, Value>.() -> T,
         actualize: KeyValueRepo<Key, List<Value>>.(T) -> Unit
-    ): T = doOrTakeAndActualize(
-        action = action,
-        actionElse = actionElse,
-        actualize = { locker.withWriteLock { actualize(it) } }
-    )
+    ): T {
+        val before = locker.withReadAcquire {
+            kvCache.action().onPresented {
+                return it
+            }
+            cacheRevision
+        }
+        val result = parentRepo.actionElse()
+        locker.withWriteLock {
+            if (before == cacheRevision) kvCache.actualize(result)
+        }
+        return result
+    }
 
-    /** Merge a non-empty source list for [k] into the cache. An empty result leaves existing entries unchanged. */
+    /** Merge a nonempty list only if no intervening update superseded the source read. */
     protected open suspend fun actualizeKey(k: Key) {
-        kvCache.actualizeAll(locker = locker, clearMode = ActualizeAllClearMode.Never) {
-            val values = parentRepo.getAll(k)
-            if (values.isEmpty()) emptyMap() else mapOf(k to values)
+        val before = locker.withReadAcquire {
+            cacheRevision
+        }
+        val values = parentRepo.getAll(k = k)
+        if (values.isEmpty()) return
+
+        locker.withWriteLock {
+            if (before == cacheRevision) kvCache.set(toSet = mapOf(pair = k to values))
         }
     }
 
@@ -346,8 +363,7 @@ fun <Key, Value> WriteKeyValuesRepo<Key, Value>.caching(
  * Caches ordered lists with [FullReadKeyValuesCacheRepo] and mirrors successful writes.
  * Subscriptions start before the optional background load. They queue changed keys for a
  * sequential worker that rereads the current list, so replaying notifications cannot duplicate
- * values. A startup or manual reload preserves the reader's existing snapshot flag. A whole-map
- * read or key page can still trigger a complete load.
+ * values. Startup and manual reloads enable complete reads only after every list is installed.
  *
  * Writers on separate stripes may call the source concurrently. A source event subscriber
  * can read this wrapper during a write and may still see the previous cached value.
@@ -368,8 +384,11 @@ open class FullKeyValuesCacheRepo<Key,Value>(
 ) : KeyValuesRepo<Key, Value>,
     FullReadKeyValuesCacheRepo<Key, Value>(kvsRepo, kvCache, locker),
     WriteKeyValuesRepo<Key, Value> by kvsRepo {
-    /** Serializes source writes by key and reserves the shared lock for cache updates. */
-    private val writes = CacheWrites(cacheLock = locker)
+    /** Serialize source writes by key and reject cache hits when confirmation or storage fails. */
+    private val writes = CacheWrites(
+        cacheLock = locker,
+        onCacheFailure = snapshot::invalidateLocked,
+    )
 
     init {
         val initiallyLocked = locker.writeMutex.isLocked
@@ -406,7 +425,7 @@ open class FullKeyValuesCacheRepo<Key,Value>(
                 kvsRepo.removeWithValue(v = v)
             }
         ) {
-            kvCache.actualizeAll(parentRepo = kvsRepo)
+            snapshot.refreshLocked()
         }
     }
 
@@ -416,20 +435,16 @@ open class FullKeyValuesCacheRepo<Key,Value>(
      */
     protected open suspend fun initialInvalidate() {
         try {
-            kvCache.actualizeAll(parentRepo, locker = null)
+            snapshot.refreshLocked()
         } finally {
             locker.unlockWrite()
         }
     }
-    /**
-     * Hold the write lock while fetching and replacing the full snapshot so change handlers
-     * cannot overwrite a list until the snapshot is installed.
-     */
+
+    /** Reload outside the cache lock and retry if an update overtook the source snapshot. */
     @OverrideRequireManualInvalidation
     override suspend fun invalidate() {
-        locker.withWriteLock {
-            kvCache.actualizeAll(parentRepo = kvsRepo)
-        }
+        actualizeAll()
     }
 
     /** Apply all confirmed lists in one batch while the caller holds the cache lock. */

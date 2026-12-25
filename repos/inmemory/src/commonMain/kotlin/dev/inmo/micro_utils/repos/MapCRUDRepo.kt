@@ -63,7 +63,8 @@ class ReadMapCRUDRepo<ObjectType, IdType>(
 /**
  * Applies each batch under a write lock and publishes its results after releasing the lock.
  * [createObject] and [updateObject] run inside the lock and must avoid reacquiring it.
- * If a callback throws, earlier changes in the batch remain in the map and the batch emits no events.
+ * If a callback throws, earlier changes remain in the map. A failed update still reports
+ * those changes, while a failed creation emits no events.
  *
  * @param map Storage updated in place by the repository.
  * @param locker Lock to share with other readers and writers of [map].
@@ -87,8 +88,18 @@ abstract class WriteMapCRUDRepo<ObjectType, IdType, InputValueType>(
     /** Publishes successful deletions in request order. */
     override val deletedObjectsIdsFlow: Flow<IdType> by lazy { _deletedObjectsIdsFlow.asSharedFlow() }
 
-    /** Builds the replacement for [id] from [newValue] and the latest stored [old] object. */
-    protected abstract suspend fun updateObject(newValue: InputValueType, id: IdType, old: ObjectType): ObjectType
+    /**
+     * Validates [newValue] and builds a replacement for the latest [old] object at [id].
+     * Both update overloads call this hook under the write lock for each non-null lookup.
+     * Subclasses migrating from an override of `update(id, value)` should move shared checks
+     * here. Batch updates do not call the public single-object overload.
+     */
+    protected abstract suspend fun updateObject(
+        newValue: InputValueType,
+        id: IdType,
+        old: ObjectType
+    ): ObjectType
+
     /** Chooses the ID and object to store for [newValue]. Reusing an ID overwrites its current object. */
     protected abstract suspend fun createObject(newValue: InputValueType): Pair<IdType, ObjectType>
 
@@ -106,44 +117,83 @@ abstract class WriteMapCRUDRepo<ObjectType, IdType, InputValueType>(
     }
 
     /**
-     * Applies [updateObject] only when [id] has a non-null object.
+     * Replaces an existing object under the caller's write lock. Records even a null
+     * replacement in [updated] so a batch can distinguish it from a skipped lookup.
+     */
+    private suspend fun updateLocked(
+        id: IdType,
+        value: InputValueType,
+        updated: MutableMap<IdType, ObjectType>? = null
+    ): ObjectType? {
+        val result = updateObject(
+            newValue = value,
+            id = id,
+            old = map[id] ?: return null
+        )
+        map[id] = result
+        updated?.put(
+            key = id,
+            value = result
+        )
+        return result
+    }
+
+    /**
+     * Applies [updateObject] only when [id] has a non-null object and publishes a non-null
+     * replacement after releasing the lock. Put validation shared with batches in [updateObject].
      *
      * @return The stored replacement, or `null` if the lookup failed or the callback returned `null`.
      */
-    override suspend fun update(id: IdType, value: InputValueType): ObjectType? {
+    override suspend fun update(
+        id: IdType,
+        value: InputValueType
+    ): ObjectType? {
         return locker.withWriteLock {
-            val newValue = updateObject(value, id, map[id] ?: return@withWriteLock null)
-
-            newValue.also {
-                map[id] = it
-            }
-        } ?.also {
-            _updatedObjectsFlow.emit(it)
+            updateLocked(
+                id = id,
+                value = value
+            )
+        }?.also {
+            _updatedObjectsFlow.emit(value = it)
         }
     }
 
     /**
      * Applies updates in input order, skipping missing IDs and null objects. Each repeated ID sees
-     * the previous replacement from the same batch.
+     * the previous replacement from the same batch. If a step fails, releases the lock,
+     * publishes the final replacements already stored and rethrows the original failure.
+     * Waiting for space in a custom event buffer remains cancellable.
      *
      * @return The final object for each updated ID in order of first update, also emitted to [updatedObjectsFlow].
      */
     override suspend fun update(values: List<UpdatedValuePair<IdType, InputValueType>>): List<ObjectType> {
-        return locker.withWriteLock {
-            val updated = mutableMapOf<IdType, ObjectType>()
-            values.forEach { (id, input) ->
-                val result = updateObject(
-                    newValue = input,
-                    id = id,
-                    old = map[id] ?: return@forEach
-                )
-                map[id] = result
-                updated[id] = result
+        val updated = linkedMapOf<IdType, ObjectType>()
+        val writeResult = runCatching {
+            locker.withWriteLock {
+                values.forEach { (id, input) ->
+                    updateLocked(
+                        id = id,
+                        value = input,
+                        updated = updated
+                    )
+                }
             }
-            updated.values.toList()
-        }.onEach {
-            _updatedObjectsFlow.emit(value = it)
         }
+
+        for (result in updated.values) {
+            try {
+                val updates = _updatedObjectsFlow
+                if (!updates.tryEmit(value = result)) {
+                    updates.emit(value = result)
+                }
+            } catch (failure: Throwable) {
+                val writeFailure = writeResult.exceptionOrNull() ?: throw failure
+                writeFailure.addSuppressed(exception = failure)
+            }
+        }
+
+        writeResult.getOrThrow()
+        return updated.values.toList()
     }
 
     /** Removes [ids] in sequence and emits each non-null ID whose removal returned a non-null object. */

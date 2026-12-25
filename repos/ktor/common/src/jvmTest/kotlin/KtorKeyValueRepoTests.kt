@@ -26,34 +26,49 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlin.test.*
 
+/** Exercise real HTTP requests with the local server's change streams already available. */
 class KtorKeyValueRepoTests : CommonKeyValueRepoTests() {
+    /** Server storage and the event source for this test instance. */
+    private val source = MapKeyValueRepo<String, String>()
+
+    /** The bound port is chosen by the OS to allow independent test processes. */
     private var engine: EmbeddedServer<*, *>? = null
 
-    override val repoCreator: suspend () -> KeyValueRepo<String, String> = {
-        KtorKeyValueRepoClient(
-            "http://127.0.0.1:23456",
-            KtorRepoTestsHelper.client(),
-            ContentType.Application.Json,
-            String.serializer(),
-            String.serializer(),
-            Json
-        )
-    }
+    /** Use the same client for all requests within a test. */
+    private val httpClient = KtorRepoTestsHelper.client()
 
+    /** Start the requested routes before constructing the client. */
     @BeforeTest
     fun beforeTest() {
-        engine = KtorRepoTestsHelper.beforeTest {
+        engine = KtorRepoTestsHelper.beforeTest(port = 0) {
             configureKeyValueRepoRoutes(
-                MapKeyValueRepo(),
-                String.serializer(),
-                String.serializer(),
-                Json
+                originalRepo = source,
+                idsSerializer = String.serializer(),
+                valueSerializer = String.serializer(),
+                serialFormat = Json
             )
         }
     }
+
+    /** Tear down both ends of the connection after every test. */
     @AfterTest
     fun afterTest() {
-        engine ?.let(KtorRepoTestsHelper::afterTest)
+        httpClient.close()
+        engine?.let(KtorRepoTestsHelper::afterTest)
+    }
+
+    /** WebSocket transport is exercised independently by [KtorRepositoryTransportTests]. */
+    override val repoCreator: suspend () -> KeyValueRepo<String, String> = {
+        val port = requireNotNull(value = engine).engine.resolvedConnectors().single().port
+        KtorKeyValueRepoClient<String, String>(
+            baseUrl = "http://127.0.0.1:$port",
+            httpClient = httpClient,
+            contentType = ContentType.Application.Json,
+            idSerializer = KtorRepoTestsHelper::encodeString,
+            onNewValue = source.onNewValue,
+            onValueRemoved = source.onValueRemoved,
+            valueSerializer = KtorRepoTestsHelper::encodeString
+        )
     }
 
     @Test
@@ -63,7 +78,7 @@ class KtorKeyValueRepoTests : CommonKeyValueRepoTests() {
             val repo = MapKeyValueRepo<Int, ComplexData>(map)
             val server = io.ktor.server.engine.embeddedServer(
                 CIO,
-                34569,
+                0,
                 "127.0.0.1"
             ) {
                 install(ContentNegotiation) {
@@ -91,7 +106,7 @@ class KtorKeyValueRepoTests : CommonKeyValueRepoTests() {
                 }
             }
             val crudClient = KtorKeyValueRepoClient<Int, ComplexData>(
-                "http://127.0.0.1:34569",
+                "http://127.0.0.1:${server.engine.resolvedConnectors().single().port}",
                 client,
                 ContentType.Application.Json,
                 Int.serializer(),
@@ -170,6 +185,7 @@ class KtorKeyValueRepoTests : CommonKeyValueRepoTests() {
 
             assertEquals(map, crudClient.getAll())
 
+            client.close()
             server.stop()
         }
     }
