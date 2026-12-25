@@ -168,8 +168,11 @@ class KeyValueStore<T : Any> internal constructor (
     }
 
     /** Checks [SharedPreferences] directly for the presence of [key]. */
+    private fun containsWithoutLock(key: String): Boolean = sharedPreferences.contains(key)
+
+    /** Checks [SharedPreferences] directly for the presence of [key]. */
     override suspend fun contains(key: String): Boolean = locker.withReadAcquire(key = key.lockerStripe()) {
-        sharedPreferences.contains(key)
+        containsWithoutLock(key)
     }
 
     /** Copies non-null preference entries into a new map. The generic cast assumes all values have type [T]. */
@@ -220,16 +223,21 @@ class KeyValueStore<T : Any> internal constructor (
 
     /** Removes keys in one edit and emits every requested key, including missing keys and duplicates. */
     override suspend fun unset(toUnset: List<String>) {
-        locker.withBatchWrite(keys = toUnset) {
+        val toUnsetDistinct = toUnset.distinct()
+        val resultlyUnset = locker.withBatchWrite(keys = toUnset) {
+            val exists = toUnsetDistinct.filter { containsWithoutLock(it) }
             sharedPreferences.edit {
-                for (item in toUnset) {
+                for (item in exists) {
                     remove(item)
                 }
             }
-            refreshCache(keys = toUnset)
+            val stillExists = exists.filter { containsWithoutLock(it) }.toSet()
+            val removed = exists - stillExists
+            refreshCache(keys = toUnsetDistinct)
+            removed
         }
 
-        for (it in toUnset) {
+        for (it in resultlyUnset) {
             _onValueRemovedFlow.emit(it)
         }
     }
