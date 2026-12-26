@@ -3,11 +3,12 @@ package dev.inmo.micro_utils.repos.cache.full.direct
 import dev.inmo.micro_utils.repos.cache.full.FullCacheRepo
 
 /**
- * Repos-inheritors MUST realize their methods via next logic:
+ * Serves every read from the local snapshot under a shared [dev.inmo.micro_utils.coroutines.SmartRWLocker].
+ * A missing entry stays a miss without a source lookup. Readers need an initial snapshot for
+ * complete results and can reload it through [invalidate].
  *
- * * Reloading of data in cache must be reactive (e.g. via Flow) or direct mutation methods usage (override set and
- * mutate cache inside, for example)
- * * All reading methods must take data from cache via synchronization with [dev.inmo.micro_utils.coroutines.SmartRWLocker]
+ * Writers update the cache directly or through source notifications. With asynchronous
+ * updates, a reader can still see a missing or stale entry after a write succeeds.
  */
 interface DirectFullCacheRepo : FullCacheRepo {
 }

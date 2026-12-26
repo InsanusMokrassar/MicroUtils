@@ -1,8 +1,8 @@
 package dev.inmo.micro_utils.repos
 
 /**
- * Base marker interface for all repository types in the MicroUtils library.
- * This interface serves as a common ancestor for specialized repository interfaces like
- * [ReadCRUDRepo], [WriteCRUDRepo], [ReadKeyValueRepo], [WriteKeyValueRepo], etc.
+ * Marks a repository so generic code can accept any storage model. The read and write interfaces
+ * define the operations available to callers. Implementing [Repo] alone imposes no requirements
+ * on persistence, transaction boundaries or synchronization.
  */
 interface Repo

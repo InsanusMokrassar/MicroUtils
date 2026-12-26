@@ -8,39 +8,41 @@ import dev.inmo.micro_utils.fsm.common.StatesManager
 import kotlinx.coroutines.flow.*
 
 /**
- * Implement this repo if you want to use some custom repo for [DefaultStatesManager]
+ * Stores the current state of each active chain for [DefaultStatesManager]. At most one
+ * state can own a [State.context]. Lookups, membership checks and enumeration must agree
+ * on that owner. The manager resolves conflicts and publishes events after the corresponding
+ * repository operation completes.
+ *
+ * @param T State type whose equality determines whether a removal still applies.
  */
 interface DefaultStatesManagerRepo<T : State> {
-    /**
-     * Must save [state] as current state of chain with [State.context] of [state]
-     */
+    /** Makes [state] the current owner of its context, replacing any previous owner. */
     suspend fun set(state: T)
     /**
-     * Remove exactly [state]. In case if internally [State.context] is busy with different [State], that [State] should
-     * NOT be removed
+     * Removes [state] only if it still equals the state stored for its context. Ignore
+     * a missing context or a stale request for a state that has already been replaced.
      */
     suspend fun removeState(state: T)
 
     /**
-     * Semantically, calls [removeState] and then [set]
+     * Stores [toSet] at its context. If the contexts differ, remove the old entry only
+     * when it still equals [toRemove]. A stale removal does not prevent the new assignment.
+     * For the same context the result is a replacement.
+     *
+     * The default calls [removeState] and [set] separately. Implementations may override
+     * this method to prevent readers from seeing an intermediate state.
      */
     suspend fun removeAndSet(toRemove: T, toSet: T) {
         removeState(toRemove)
         set(toSet)
     }
-    /**
-     * @return Current list of available and saved states
-     */
+    /** Returns one current state per active context. No particular ordering is required. */
     suspend fun getStates(): List<T>
 
-    /**
-     * @return Current state by [context]
-     */
+    /** Returns the current state for [context], or `null` if no chain owns it. */
     suspend fun getContextState(context: Any): T?
 
-    /**
-     * @return Current state by [context]
-     */
+    /** Returns whether [context] has a current state. The default checks [getContextState]. */
     suspend fun contains(context: Any): Boolean = getContextState(context) != null
 }
 

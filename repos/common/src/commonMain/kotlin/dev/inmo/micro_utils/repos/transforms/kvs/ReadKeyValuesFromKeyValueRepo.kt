@@ -1,57 +1,63 @@
 package dev.inmo.micro_utils.repos.transforms.kvs
 
-import dev.inmo.micro_utils.pagination.FirstPagePagination
 import dev.inmo.micro_utils.pagination.Pagination
 import dev.inmo.micro_utils.pagination.PaginationResult
-import dev.inmo.micro_utils.pagination.changeResultsUnchecked
 import dev.inmo.micro_utils.pagination.emptyPaginationResult
 import dev.inmo.micro_utils.pagination.utils.doForAllWithNextPaging
-import dev.inmo.micro_utils.pagination.utils.optionallyReverse
 import dev.inmo.micro_utils.pagination.utils.paginate
 import dev.inmo.micro_utils.repos.ReadKeyValueRepo
 import dev.inmo.micro_utils.repos.ReadKeyValuesRepo
 
 /**
- * Adapter that exposes a [ReadKeyValueRepo] storing iterables as a [ReadKeyValuesRepo].
- * Each key maps to a [ValuesIterable] in the underlying repo, which is exposed as a one-to-many relationship.
+ * Uses the first occurrence of each value in [original]. Iteration order defines the
+ * list order, so reading the same entry repeatedly requires a reusable iterable. The
+ * underlying store determines which keys exist, including any stored empty collections.
  *
- * @param Key The type of keys
- * @param Value The type of individual values within each iterable
- * @param ValuesIterable The iterable type storing multiple values per key
- * @param original The underlying [ReadKeyValueRepo] mapping keys to iterables of values
+ * @param original Key-value store of iterable values.
  */
 open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<Value>>(
     private val original: ReadKeyValueRepo<Key, ValuesIterable>
 ) : ReadKeyValuesRepo<Key, Value> {
+    /**
+     * Deduplicates the iterable at [k] before applying [reversed] and [pagination].
+     * A missing key produces an empty page with the requested number and size.
+     */
     override suspend fun get(
         k: Key,
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<Value> {
         val iterable = original.get(k) ?: return emptyPaginationResult(pagination)
-        val paginated = iterable.paginate(
-            pagination.optionallyReverse(iterable.count(), reversed)
+        return iterable.distinct().paginate(
+            with = pagination,
+            reversed = reversed
         )
-        return if (reversed) {
-            paginated.changeResultsUnchecked(paginated.results.reversed())
-        } else {
-            paginated
-        }
     }
 
+    /** Forwards unfiltered key pages, including their distinct-key totals, to the caller. */
     override suspend fun keys(
         pagination: Pagination,
         reversed: Boolean
     ): PaginationResult<Key> = original.keys(pagination, reversed)
 
-    override suspend fun count(): Long = original.count()
+    /** Sums the number of distinct values under each key. */
+    override suspend fun count(): Long = original.getAll().values.sumOf {
+        it.toSet().size.toLong()
+    }
 
-    override suspend fun count(k: Key): Long = original.get(k) ?.count() ?.toLong() ?: 0L
+    /** Counts distinct elements in the stored iterable, returning zero for an absent key. */
+    override suspend fun count(k: Key): Long = original.get(k = k)?.toSet()?.size?.toLong() ?: 0L
 
+    /** Tests membership of [v] in the stored iterable, returning `false` when [k] is absent. */
     override suspend fun contains(k: Key, v: Value): Boolean = original.get(k) ?.contains(v) == true
 
+    /** Checks key presence directly, without iterating the stored values. */
     override suspend fun contains(k: Key): Boolean = original.contains(k)
 
+    /**
+     * Scans the backing key pages and checks the iterable at each key for [v]. Collects
+     * matching keys once each in encounter order before applying reversal and pagination.
+     */
     override suspend fun keys(
         v: Value,
         pagination: Pagination,
@@ -59,7 +65,7 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
     ): PaginationResult<Key> {
         val keys = mutableSetOf<Key>()
 
-        doForAllWithNextPaging(FirstPagePagination(count().toInt())) {
+        doForAllWithNextPaging {
             original.keys(it).also {
                 it.results.forEach {
                     if (contains(it, v)) {
@@ -69,13 +75,6 @@ open class ReadKeyValuesFromKeyValueRepo<Key, Value, ValuesIterable : Iterable<V
             }
         }
 
-        val paginated = keys.paginate(
-            pagination.optionallyReverse(keys.count(), reversed)
-        )
-        return if (reversed) {
-            paginated.changeResultsUnchecked(paginated.results.reversed())
-        } else {
-            paginated
-        }
+        return keys.toList().paginate(pagination, reversed)
     }
 }

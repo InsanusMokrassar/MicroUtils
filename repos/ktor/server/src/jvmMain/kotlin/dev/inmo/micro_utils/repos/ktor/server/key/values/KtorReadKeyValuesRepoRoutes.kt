@@ -9,15 +9,23 @@ import dev.inmo.micro_utils.repos.ktor.common.*
 import dev.inmo.micro_utils.repos.ktor.common.containsRoute
 import dev.inmo.micro_utils.repos.ktor.common.countRoute
 import dev.inmo.micro_utils.repos.ktor.common.one_to_many.*
-import io.ktor.http.*
 import io.ktor.server.application.call
-import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.utils.io.InternalAPI
 import io.ktor.util.reflect.typeInfo
 import kotlinx.serialization.*
 
+/**
+ * Registers GET handlers for value pages, key pages, membership and counts. Reading a list
+ * or checking membership requires a `key` and returns HTTP 400 if it is absent. Pages use
+ * `ppage`, `psize` and an optional `reversed` flag that defaults to false.
+ * Registration captures the response types for pages, Boolean membership results and Long counts.
+ *
+ * The presence of `value` selects filtered keys or pair membership even if [valueDeserializer]
+ * decodes the parameter to null. Count uses the supplied key when [keyDeserializer] returns
+ * a non-null key and otherwise returns the total number of distinct key-value pairs.
+ */
 @OptIn(InternalAPI::class)
 inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
     originalRepo: ReadKeyValuesRepo<Key, Value>,
@@ -26,6 +34,8 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
 ) {
     val paginationWithValuesTypeInfo = typeInfo<PaginationResult<Value>>()
     val paginationWithKeysTypeInfo = typeInfo<PaginationResult<Key>>()
+    val containsTypeInfo = typeInfo<Boolean>()
+    val countTypeInfo = typeInfo<Long>()
 
     get(getRoute) {
         val key = keyDeserializer(
@@ -43,12 +53,12 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
     get(keysRoute) {
         val pagination = call.request.queryParameters.extractPagination
         val reversed = call.getQueryParameter(reversedParameterName) ?.toBoolean() ?: false
-        val value = call.getQueryParameter(valueParameterName) ?.let {
-            valueDeserializer(it)
-        }
+        val keys = call.getQueryParameter(valueParameterName) ?.let {
+            originalRepo.keys(valueDeserializer(it), pagination, reversed)
+        } ?: originalRepo.keys(pagination, reversed)
 
         call.respond(
-            value ?.let { originalRepo.keys(value, pagination, reversed) } ?: originalRepo.keys(pagination, reversed),
+            keys,
             paginationWithKeysTypeInfo
         )
     }
@@ -57,12 +67,13 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
         val key = keyDeserializer(
             call.getQueryParameterOrSendError(keyParameterName) ?: return@get
         )
-        val value = call.getQueryParameter(valueParameterName) ?.let {
-            valueDeserializer(it)
-        }
+        val contains = call.getQueryParameter(valueParameterName) ?.let {
+            originalRepo.contains(key, valueDeserializer(it))
+        } ?: originalRepo.contains(key)
 
         call.respond(
-            value ?.let { originalRepo.contains(key, value) } ?: originalRepo.contains(key)
+            message = contains,
+            typeInfo = containsTypeInfo
         )
     }
 
@@ -70,12 +81,17 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes (
         val id = call.getQueryParameter(keyParameterName) ?.let {
             keyDeserializer(it)
         }
+
         call.respond(
-            id ?.let { originalRepo.count(it) } ?: originalRepo.count()
+            message = id ?.let {
+                originalRepo.count(k = it)
+            } ?: originalRepo.count(),
+            typeInfo = countTypeInfo
         )
     }
 }
 
+/** Installs read routes that deserialize URL-decoded keys and values as text with [serialFormat]. */
 inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes(
     originalRepo: ReadKeyValuesRepo<Key, Value>,
     keySerializer: DeserializationStrategy<Key>,
@@ -84,13 +100,14 @@ inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes(
 ) = configureReadKeyValuesRepoRoutes(
     originalRepo,
     {
-        serialFormat.decodeFromString(keySerializer, it.decodeURLQueryComponent())
+        serialFormat.decodeFromString(keySerializer, it)
     },
     {
-        serialFormat.decodeFromString(valueSerializer, it.decodeURLQueryComponent())
+        serialFormat.decodeFromString(valueSerializer, it)
     }
 )
 
+/** Installs read routes that deserialize hexadecimal keys and values with the binary [serialFormat]. */
 inline fun <reified Key, reified Value> Route.configureReadKeyValuesRepoRoutes(
     originalRepo: ReadKeyValuesRepo<Key, Value>,
     keySerializer: DeserializationStrategy<Key>,

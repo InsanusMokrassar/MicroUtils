@@ -1,204 +1,204 @@
 package dev.inmo.micro_utils.repos.common.tests
 
 import com.benasher44.uuid.uuid4
-import dev.inmo.micro_utils.pagination.Pagination
-import dev.inmo.micro_utils.repos.*
-import korlibs.time.seconds
+import dev.inmo.micro_utils.repos.KeyValuesRepo
+import dev.inmo.micro_utils.repos.add
+import dev.inmo.micro_utils.repos.set
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.runTest
-import kotlin.test.*
+import kotlinx.coroutines.test.TestResult
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertTrue
 
+/**
+ * Registers the ordered-list scenarios on every platform. The fixture can provide separate
+ * read and write implementations over shared storage or a single combined repository.
+ */
 abstract class CommonKeyValuesRepoTests : CommonRepoTests<KeyValuesRepo<String, String>>() {
-    @Test
-    fun getsValuesForKeyByPagination() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("one", "two"), "second" to listOf("three")))
+    /** Number of values per key in the concurrent replacement test. */
+    protected open val testValuesPerKey = 1000
 
-        val firstPage = repo.get("first", Pagination(0, 1))
-        val secondPage = repo.get("first", Pagination(1, 1))
-
-        assertEquals(setOf("one", "two"), setOf(firstPage.results.single(), secondPage.results.single()))
-        assertEquals(2L, secondPage.objectsNumber)
+    /** Supply the examples through a writer while testing only the reader. */
+    private fun read(test: suspend ReadKeyValuesRepoTests.() -> Unit): TestResult = contract { repo ->
+        ReadKeyValuesRepoTests(
+            repo = repo,
+            seed = repo::add
+        ).test()
     }
 
-    @Test
-    fun getsKeysByPagination() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("one", "two"), "second" to listOf("three")))
-
-        val firstPage = repo.keys(Pagination(0, 1))
-        val secondPage = repo.keys(Pagination(1, 1))
-
-        assertEquals(listOf("first", "second"), listOf(firstPage.results.single(), secondPage.results.single()).sorted())
-        assertEquals(2L, secondPage.objectsNumber)
+    /** Verify the writer's changes through the corresponding reader. */
+    private fun write(test: suspend WriteKeyValuesRepoTests.() -> Unit): TestResult = contract { repo ->
+        WriteKeyValuesRepoTests(
+            repo = repo,
+            read = repo
+        ).test()
     }
 
+    /** Checks list pages in both directions. */
     @Test
-    fun getsKeysMatchingValue() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("match", "one"), "second" to listOf("other"), "third" to listOf("match")))
+    fun getsValuesForKeyByPagination() = read(test = ReadKeyValuesRepoTests::getsValuesForKeyByPagination)
 
-        val firstPage = repo.keys("match", Pagination(0, 1))
-        val secondPage = repo.keys("match", Pagination(1, 1))
+    /** Checks distinct key pages in repository order. */
+    @Test
+    fun getsKeysByPagination() = read(test = ReadKeyValuesRepoTests::getsKeysByPagination)
 
-        assertEquals(listOf("first", "third"), listOf(firstPage.results.single(), secondPage.results.single()).sorted())
-        assertEquals(2L, secondPage.objectsNumber)
+    /** Checks that repeated matches contribute one key. */
+    @Test
+    fun getsKeysMatchingValue() = read(test = ReadKeyValuesRepoTests::getsKeysMatchingValue)
+
+    /** Checks missing lists and unmatched filters. */
+    @Test
+    fun emptyPagesPreserveRequestedWindow() = read(test = ReadKeyValuesRepoTests::emptyPagesPreserveRequestedWindow)
+
+    /** Checks key pages and whole-map reads in an empty repository. */
+    @Test
+    fun readsEmptyRepository() = read(test = ReadKeyValuesRepoTests::readsEmptyRepository)
+
+    /** Checks present and missing lists. */
+    @Test
+    fun checksWhetherKeyExists() = read(test = ReadKeyValuesRepoTests::checksWhetherKeyExists)
+
+    /** Checks membership under the requested key. */
+    @Test
+    fun checksWhetherKeyContainsValue() = read(test = ReadKeyValuesRepoTests::checksWhetherKeyContainsValue)
+
+    /** Checks lengths of present and missing lists. */
+    @Test
+    fun countsValuesByKey() = read(test = ReadKeyValuesRepoTests::countsValuesByKey)
+
+    /** Checks distinct key-value pairs in empty and populated storage. */
+    @Test
+    fun countsAllKeyValuePairs() = read(test = ReadKeyValuesRepoTests::countsAllKeyValuePairs)
+
+    /** Checks full lists and reverse reads. */
+    @Test
+    fun getsAllValuesForKey() = read(test = ReadKeyValuesRepoTests::getsAllValuesForKey)
+
+    /** Checks full maps and reversal of each list. */
+    @Test
+    fun getsAllEntries() = read(test = ReadKeyValuesRepoTests::getsAllEntries)
+
+    /** R42. Checks addition events, counts and pages after repeated inputs. */
+    @Test
+    fun R42AddIgnoresRepeatedValues() = write(
+        test = WriteKeyValuesRepoTests::R42AddIgnoresRepeatedValues
+    )
+
+    /** R42. Checks batches containing the same key more than once. */
+    @Test
+    fun R42BatchesKeepEveryListForTheSameKey() = write(
+        test = WriteKeyValuesRepoTests::R42BatchesKeepEveryListForTheSameKey
+    )
+
+    /** R42. Checks replacement order, uniqueness and deletion. */
+    @Test
+    fun R42SetKeepsFirstOccurrencesAndEmptyDeletes() = write(
+        test = WriteKeyValuesRepoTests::R42SetKeepsFirstOccurrencesAndEmptyDeletes
+    )
+
+    /** R42. Checks removal events and surviving values across matching keys. */
+    @Test
+    fun R42RemoveReportsEachPairOnce() = write(
+        test = WriteKeyValuesRepoTests::R42RemoveReportsEachPairOnce
+    )
+
+    /** Checks appending to existing and missing lists. */
+    @Test
+    fun addsValuesToKeys() = write(test = WriteKeyValuesRepoTests::addsValuesToKeys)
+
+    /** Checks that empty inputs leave storage and addition events untouched. */
+    @Test
+    fun ignoresEmptyAppendsAndBatches() = write(test = WriteKeyValuesRepoTests::ignoresEmptyAppendsAndBatches)
+
+    /** Checks a removal batch with both matches and misses. */
+    @Test
+    fun removesSpecificValuesFromKeys() = write(test = WriteKeyValuesRepoTests::removesSpecificValuesFromKeys)
+
+    /** Checks deletion requests without matches. */
+    @Test
+    fun ignoresMissingKeysAndValues() = write(test = WriteKeyValuesRepoTests::ignoresMissingKeysAndValues)
+
+    /** Checks removal by value with surviving siblings. */
+    @Test
+    fun removesMatchingValueFromAllKeys() = write(test = WriteKeyValuesRepoTests::removesMatchingValueFromAllKeys)
+
+    /** Checks explicit list deletion and its event. */
+    @Test
+    fun clearsValuesForKey() = write(test = WriteKeyValuesRepoTests::clearsValuesForKey)
+
+    /** R01. Checks whole-list deletion by value. */
+    @Test
+    fun R01ClearsEveryKeyContainingTheValue() = write(
+        test = WriteKeyValuesRepoTests::R01ClearsEveryKeyContainingTheValue
+    )
+
+    /** Checks that a replacement leaves unmentioned keys intact. */
+    @Test
+    fun replacesValuesForKey() = write(test = WriteKeyValuesRepoTests::replacesValuesForKey)
+
+    /** Checks required clear events and any supported whole-list notifications. */
+    @Test
+    fun reportsWholeListChangesWhenAvailable() = contract { repo ->
+        KeyValuesChangesTests(
+            changes = repo,
+            writer = repo
+        ).reportsWholeListChangesWhenAvailable()
     }
 
+    /** Concurrent appends to the same key must create just one copy of the value. */
     @Test
-    fun checksWhetherKeyExists() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("one")))
-
-        assertTrue(repo.contains("first"))
-        assertFalse(repo.contains("missing"))
-    }
-
-    @Test
-    fun checksWhetherKeyContainsValue() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("one"), "second" to listOf("two")))
-
-        assertTrue(repo.contains("first", "one"))
-        assertFalse(repo.contains("first", "two"))
-        assertFalse(repo.contains("missing", "one"))
-    }
-
-    @Test
-    fun countsValuesByKey() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("one", "two", "three"), "second" to listOf("four")))
-
-        assertEquals(3L, repo.count("first"))
-        assertEquals(1L, repo.count("second"))
-        assertEquals(0L, repo.count("missing"))
-    }
-
-    @Test
-    fun countsAllKeyValuePairs() = runTest {
-        val repo = repoCreator()
-        assertEquals(0L, repo.count())
-
-        repo.add(mapOf("first" to listOf("one", "two"), "second" to listOf("three")))
-
-        assertEquals(3L, repo.count())
-    }
-
-    @Test
-    fun getsAllValuesForKey() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("one", "two"), "second" to listOf("three")))
-
-        assertEquals(listOf("one", "two"), repo.getAll("first").sorted())
-        assertTrue(repo.getAll("missing").isEmpty())
-    }
-
-    @Test
-    fun getsAllEntries() = runTest {
-        val repo = repoCreator()
-        val entries = mapOf("first" to listOf("one", "two"), "second" to listOf("three"))
-        repo.add(entries)
-
-        assertEquals(entries, repo.getAll().mapValues { (_, values) -> values.sorted() })
-    }
-
-    @Test
-    fun addsValuesToKeys() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("one")))
-
-        repo.add(mapOf("first" to listOf("two"), "second" to listOf("three")))
-
-        assertEquals(listOf("one", "two"), repo.getAll("first").sorted())
-        assertEquals(listOf("three"), repo.getAll("second"))
-    }
-
-    @Test
-    fun removesSpecificValuesFromKeys() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("one", "two"), "second" to listOf("one")))
-
-        repo.remove(mapOf("first" to listOf("one")))
-
-        assertEquals(mapOf("first" to listOf("two"), "second" to listOf("one")), repo.getAll())
-    }
-
-    @Test
-    fun removesMatchingValueFromAllKeys() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("match", "one"), "second" to listOf("two", "match")))
-
-        repo.removeWithValue("match")
-
-        assertEquals(mapOf("first" to listOf("one"), "second" to listOf("two")), repo.getAll())
-    }
-
-    @Test
-    fun clearsValuesForKey() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("one", "two"), "second" to listOf("three")))
-
-        repo.clear("first")
-
-        assertEquals(mapOf("second" to listOf("three")), repo.getAll())
-    }
-
-    @Test
-    fun clearsMatchingValueAndDropsEmptyKeys() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("match", "keep"), "second" to listOf("other"), "third" to listOf("match")))
-
-        repo.clearWithValue("match")
-
-        assertEquals(mapOf("first" to listOf("keep"), "second" to listOf("other")), repo.getAll())
-    }
-
-    @Test
-    fun replacesValuesForKey() = runTest {
-        val repo = repoCreator()
-        repo.add(mapOf("first" to listOf("old"), "second" to listOf("keep")))
-
-        repo.set(mapOf("first" to listOf("new")))
-
-        assertEquals(mapOf("first" to listOf("new"), "second" to listOf("keep")), repo.getAll())
-    }
-
-    @Test
-    fun creatingWorksProperly() = runTest(timeout = 240.seconds) {
-        val repo = repoCreator()
-        val testData = (0 until testSequencesSize).associate {
-            ("$it-" + uuid4().toString()) to (0 until 1000).map {
-                "$it-" + uuid4().toString()
-            }.sorted()
-        }
-        val updatedTestData = testData.keys.associateWith {
-            (0 until 1000).map {
-                "$it-" + uuid4().toString()
-            }.sorted()
-        }
-        val addedData = testData.keys.associateWith {
-            "$it-" + uuid4().toString()
-        }
-
-        updatedTestData.map {
+    fun concurrentAppendsKeepOnePair() = contract { repo ->
+        List(size = 4) {
             launch {
-                repo.set(it.key, it.value)
-                assertContentEquals(it.value.sorted(), repo.getAll(it.key).sorted())
+                repo.add(
+                    k = "key",
+                    v = listOf(element = "value")
+                )
             }
         }.joinAll()
+        assertContentEquals(
+            expected = listOf(element = "value"),
+            actual = repo.getAll(k = "key")
+        )
+    }
 
-        updatedTestData.map {
-            launch {
-                repo.set(it.key, it.value)
-                val all = repo.getAll(it.key)
-                assertContentEquals(it.value.sorted(), all.sorted())
-            }
-        }.joinAll()
+    /** Repeat concurrent assignments across independent keys and append one more value per key. */
+    @Test
+    fun creatingWorksProperly() = contract { repo ->
+        val entries = (0 until testSequencesSize).associate { index ->
+            "$index-${uuid4()}" to List(size = testValuesPerKey) {
+                "$it-${uuid4()}"
+            }.sorted()
+        }
 
-        addedData.forEach {
-            repo.add(it.key, it.value)
-            assertTrue(repo.contains(it.key, it.value))
+        repeat(times = 2) {
+            entries.map { (key, values) ->
+                launch {
+                    repo.set(
+                        k = key,
+                        v = values
+                    )
+                    assertContentEquals(
+                        expected = values,
+                        actual = repo.getAll(k = key)
+                    )
+                }
+            }.joinAll()
+        }
+
+        for (key in entries.keys) {
+            val value = "$key-${uuid4()}"
+            repo.add(
+                k = key,
+                v = arrayOf(value)
+            )
+            assertTrue(
+                actual = repo.contains(
+                    k = key,
+                    v = value
+                )
+            )
         }
     }
 }

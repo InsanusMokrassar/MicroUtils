@@ -55,7 +55,7 @@ inline fun <T> doAllWithCurrentPaging(
 ) {
     doForAll(
         initialPagination,
-        { it.nextPageIfNotEmptyOrLastPage() },
+        { it.currentPageIfNotEmptyOrLastPage() },
         block
     )
 }

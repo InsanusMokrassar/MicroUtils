@@ -4,34 +4,34 @@ import dev.inmo.micro_utils.coroutines.runCatchingSafely
 import kotlinx.coroutines.withTimeout
 
 /**
- * Realizations should [wrap] the work with some conditions like retries on exceptions, calling timeout, etc.
- * 
- * @see Timeouted
- * @see Direct
+ * Defines how a fallback cache calls its source, for example directly or with a timeout.
+ * Implementations must distinguish a failed call from a successful empty or null result.
  */
 interface ActionWrapper {
     /**
-     * Should execute [block] to take the result [T], but may return failure in case when something went wrong.
-     * This method should never throw any [Exception]
+     * Run [block] according to this wrapper's policy and report source errors as a failed [Result].
+     *
+     * @return The source result, including a successful null, or a failure that allows a cache lookup.
      */
     suspend fun <T> wrap(block: suspend () -> T): Result<T>
 
     /**
-     * This type of [ActionWrapper]s will use [withTimeout]([timeoutMillis]) and if original call
-     * will not return anything in that timeout just return [Result] with failure
+     * Runs source reads with [withTimeout] inside [runCatchingSafely].
+     *
+     * @param timeoutMillis Time allowed for each call in milliseconds. A non-positive value times out immediately.
      */
     class Timeouted(private val timeoutMillis: Long) : ActionWrapper {
+        /** Return a failure when [block] times out or throws, allowing the caller to consult its fallback. */
         override suspend fun <T> wrap(block: suspend () -> T): Result<T> = runCatchingSafely {
             withTimeout(timeoutMillis) {
                 block()
             }
         }
     }
-    /**
-     * It is passthrough variant of [ActionWrapper] which will just call incoming block with wrapping into [runCatchingSafely]
-     */
+    /** Invokes each source read once without imposing a timeout. */
     object Direct : ActionWrapper {
 
+        /** Use [runCatchingSafely] to preserve successful results and capture source exceptions. */
         override suspend fun <T> wrap(block: suspend () -> T): Result<T> = runCatchingSafely { block() }
     }
 }

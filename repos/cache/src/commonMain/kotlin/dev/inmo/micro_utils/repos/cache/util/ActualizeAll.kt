@@ -7,28 +7,21 @@ import kotlinx.serialization.Serializable
 import kotlin.js.JsName
 import kotlin.jvm.JvmName
 
-/**
- * `invalidate`/`actualizeAll` clearing mode. Declare when data in original repo will be cleared
- */
+/** Controls when [actualizeAll] clears the receiving cache relative to loading a source snapshot. */
 @Serializable
 sealed interface ActualizeAllClearMode {
-    /**
-     * Instruct user of this mode to clear internal data __before load__ of external data
-     */
+    /** Clear before contacting the source. A load failure leaves the previous snapshot discarded. */
     @Serializable
     data object BeforeLoad : ActualizeAllClearMode
-    /**
-     * Instruct user of this mode to clear internal data __after load__ of external data and __before set__ of internal data
-     */
+    /** Load first and clear just before writing, preserving existing entries if loading fails. */
     @Serializable
     data object BeforeSet : ActualizeAllClearMode
-    /**
-     * Instruct user of this mode to never clear internal data
-     */
+    /** Merge the loaded entries and retain unrelated keys, subject to the cache's eviction policy. */
     @Serializable
     data object Never : ActualizeAllClearMode
 }
 
+/** Clear this repository before calling [getAll], then store the returned map. */
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeLoad(
     getAll: () -> Map<K, V>
 ) {
@@ -37,6 +30,7 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeLoad(
     set(newData)
 }
 
+/** Call [getAll] first so a failed load leaves this repository untouched, then clear and replace its entries. */
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeSet(
     getAll: () -> Map<K, V>
 ) {
@@ -45,6 +39,7 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeSet(
     set(newData)
 }
 
+/** Write the entries returned by [getAll] without explicitly removing unrelated keys. */
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithoutClear(
     getAll: () -> Map<K, V>
 ) {
@@ -52,6 +47,10 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithoutClear(
     set(newData)
 }
 
+/**
+ * Hold [locker] separately for clearing and writing. Other readers can observe the empty cache
+ * while [getAll] loads the replacement outside the lock.
+ */
 @JvmName("actualizeAllWithClearBeforeLoadWithLocker")
 @JsName("actualizeAllWithClearBeforeLoadWithLocker")
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeLoad(
@@ -68,6 +67,7 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeLoad(
     }
 }
 
+/** Run [getAll] outside [locker], then clear and write under a single write lock. */
 @JvmName("actualizeAllWithClearBeforeSetWithLocker")
 @JsName("actualizeAllWithClearBeforeSetWithLocker")
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeSet(
@@ -81,6 +81,7 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeSet(
     }
 }
 
+/** Fetch entries outside [locker] and hold its write lock only while merging the result. */
 @JvmName("actualizeAllWithoutClearWithLocker")
 @JsName("actualizeAllWithoutClearWithLocker")
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithoutClear(
@@ -93,6 +94,7 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithoutClear(
     }
 }
 
+/** Clear before invoking [getAll]. When supplied, [locker] protects each mutation separately. */
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeLoad(
     locker: SmartRWLocker? = null,
     getAll: () -> Map<K, V>
@@ -102,6 +104,7 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeLoad(
     } ?: actualizeAllWithClearBeforeLoad(getAll)
 }
 
+/** Load with [getAll] and replace the previous entries, optionally holding [locker] across both mutations. */
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeSet(
     locker: SmartRWLocker? = null,
     getAll: () -> Map<K, V>
@@ -111,6 +114,7 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithClearBeforeSet(
     } ?: actualizeAllWithClearBeforeSet(getAll)
 }
 
+/** Merge [getAll] into the current entries, optionally serializing the write with [locker]. */
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithoutClear(
     locker: SmartRWLocker? = null,
     getAll: () -> Map<K, V>
@@ -120,6 +124,11 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAllWithoutClear(
     } ?: actualizeAllWithoutClear(getAll)
 }
 
+/**
+ * Refresh this cache from [getAll]. By default a failed load preserves the previous cache.
+ * [clearMode] determines when to clear, and [locker] protects mutations only. A failure during
+ * the final write propagates without rolling back an earlier clear.
+ */
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAll(
     locker: SmartRWLocker? = null,
     clearMode: ActualizeAllClearMode = ActualizeAllClearMode.BeforeSet,
@@ -138,6 +147,7 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAll(
     }
 }
 
+/** Load all key-value pairs from [parentRepo] and store them according to [clearMode]. */
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAll(
     parentRepo: ReadKeyValueRepo<K, V>,
     locker: SmartRWLocker? = null,
@@ -148,6 +158,7 @@ suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAll(
     }
 }
 
+/** Refresh this cache from [parentRepo], retaining the order of distinct values under each key. */
 suspend inline fun <K, V> KeyValueRepo<K, List<V>>.actualizeAll(
     parentRepo: ReadKeyValuesRepo<K, V>,
     locker: SmartRWLocker? = null,
@@ -158,6 +169,7 @@ suspend inline fun <K, V> KeyValueRepo<K, List<V>>.actualizeAll(
     }
 }
 
+/** Use the ID-to-record map from [parentRepo] as the new cache contents, subject to [clearMode]. */
 suspend inline fun <K, V> KeyValueRepo<K, V>.actualizeAll(
     parentRepo: ReadCRUDRepo<V, K>,
     locker: SmartRWLocker? = null,

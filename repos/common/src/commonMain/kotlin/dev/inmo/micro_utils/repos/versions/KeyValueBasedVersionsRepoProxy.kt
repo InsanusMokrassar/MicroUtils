@@ -4,18 +4,21 @@ import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.set
 
 /**
- * [StandardVersionsRepoProxy] implementation backed by a [KeyValueRepo] mapping table names to version numbers.
- * Stores and retrieves per-table version integers using [keyValueStore] with table names as keys.
+ * Looks up versions by the exact table name in [keyValueStore]. The migration receiver
+ * does not participate in the key. Use separate stores or distinct names when different
+ * databases contain tables with the same name.
  *
- * @param T The type of the underlying database or storage object
- * @param keyValueStore [KeyValueRepo] used to persist table-name-to-version mappings
- * @param database The underlying database or storage object exposed via [StandardVersionsRepoProxy.database]
+ * @param keyValueStore Holds integer versions indexed by table name.
+ * @param database Receiver for the migration callbacks.
  */
 class KeyValueBasedVersionsRepoProxy<T>(
     private val keyValueStore: KeyValueRepo<String, Int>,
+    /** Receives migration callbacks while the key-value store tracks their progress. */
     override val database: T
 ) : StandardVersionsRepoProxy<T> {
+    /** Reads the entry named [tableName], returning `null` when the store has no such key. */
     override suspend fun getTableVersion(tableName: String): Int? = keyValueStore.get(tableName)
 
+    /** Writes [version] under [tableName] using a single key-value assignment. */
     override suspend fun updateTableVersion(tableName: String, version: Int) { keyValueStore.set(tableName, version) }
 }

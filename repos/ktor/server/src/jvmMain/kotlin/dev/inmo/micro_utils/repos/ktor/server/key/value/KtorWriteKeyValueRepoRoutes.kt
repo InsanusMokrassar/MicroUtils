@@ -11,6 +11,13 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.post
 import io.ktor.util.reflect.typeInfo
 
+/**
+ * Accepts a map for assignments, a list of keys for deletion by key and a list of values
+ * for deletion by value. Each POST returns HTTP 200 after [originalRepo] completes the operation.
+ *
+ * Separate WebSocket routes collect the repository's assignment and removal streams for
+ * each connection, forwarding stored pairs and removed keys respectively.
+ */
 inline fun <reified Key : Any, reified Value : Any> Route.configureWriteKeyValueRepoRoutes (
     originalRepo: WriteKeyValueRepo<Key, Value>
 ) {

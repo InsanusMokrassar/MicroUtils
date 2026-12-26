@@ -19,8 +19,11 @@ import kotlin.jvm.JvmName
 fun <K, V> ReadKeyValuesRepo<K, V>.asReadKeyValueRepo() = ReadKeyValueFromKeyValuesRepo(this)
 
 /**
- * Wraps this [KeyValuesRepo] as a [KeyValueFromKeyValuesRepo],
- * exposing a full read-write key-value interface where each key maps to a [List] of values.
+ * Exposes this [KeyValuesRepo] as a read-write repository of lists.
+ * Assignments retain the first occurrence of each value in order.
+ * Assigning an empty list through the adapter deletes the key, so reading it returns `null`.
+ * Sources with [KeyValuesRepo.onListsChanged] report one event per changed key and write.
+ * Other sources can report multiple assignments or an intermediate removal for one replacement.
  *
  * @param K The type of keys
  * @param V The type of individual values
@@ -29,11 +32,10 @@ fun <K, V> ReadKeyValuesRepo<K, V>.asReadKeyValueRepo() = ReadKeyValueFromKeyVal
 fun <K, V> KeyValuesRepo<K, V>.asKeyValueRepo() = KeyValueFromKeyValuesRepo(this)
 
 /**
- * Wraps this [ReadCRUDRepo] as a [ReadKeyValueFromCRUDRepo],
- * exposing CRUD IDs as keys and CRUD objects as values in a [ReadKeyValueRepo].
+ * Uses the IDs of this [ReadCRUDRepo] as keys and its stored objects as values.
  *
- * @param K The type of CRUD IDs (used as keys)
- * @param V The type of CRUD objects (used as values)
- * @return [ReadKeyValueFromCRUDRepo] delegating to this repo
+ * @param K Stored object type, exposed as the value.
+ * @param V Object ID type, exposed as the key.
+ * @return A [ReadKeyValueFromCRUDRepo] reading from this repository.
  */
 fun <K, V> ReadCRUDRepo<K, V>.asReadKeyValueRepo() = ReadKeyValueFromCRUDRepo(this)

@@ -3,24 +3,26 @@ package dev.inmo.micro_utils.repos.versions
 import dev.inmo.micro_utils.repos.Repo
 
 /**
- * This interface has been created due to requirement to work with different versions of databases and make some
- * migrations between versions
+ * Tracks migration progress separately for each table. Implementations must run callbacks
+ * on the target storage and record only completed steps. The stored version determines
+ * where a subsequent call resumes.
  *
- * @param T It is a type of database, which will be used by this repo to retrieve current table version and update it
+ * @param T Receiver on which the caller creates or migrates a table.
  */
 interface VersionsRepo<T> : Repo {
     /**
-     * By default, instance of this interface will check that version of table with name [tableName] is less than
-     * [version] or is absent
+     * Brings [tableName] up to [version]. If no version is recorded, invoke [onCreate]
+     * first and start migrations at zero. Invoke [onUpdate] once per integer step in
+     * ascending order, recording each new version only after that callback succeeds.
      *
-     * In case if [tableName] didn't found, will be called [onCreate]. Then in case if [tableName] have version less
-     * than parameter [version] or null, it will increase version one-by-one until database version will be equal to
-     * [version]
+     * A stored version at or above the target requires no work. Propagate callback failures
+     * and leave the failed step unrecorded. Callers should account for partial changes when
+     * the storage provides no transaction across a callback and its version update.
      *
-     * @param version Current version of table
-     * @param onCreate This callback will be called in case when repo have no information about table
-     * @param onUpdate This callback will be called after **iterative** changing of version. It is expected that parameter
-     * "to" will always be greater than "from"
+     * @param tableName Identifies the table within the storage.
+     * @param version Target schema version, normally starting at one.
+     * @param onCreate Initializes an unversioned table before its first migration.
+     * @param onUpdate Migrates from the last completed version to the next one.
      */
     suspend fun setTableVersion(
         tableName: String,

@@ -17,38 +17,26 @@ import kotlin.jvm.JvmName
 fun <K, V, VI : Iterable<V>> ReadKeyValueRepo<K, VI>.asReadKeyValuesRepo() = ReadKeyValuesFromKeyValueRepo(this)
 
 /**
- * Wraps this [KeyValueRepo] (mapping keys to iterables) as a [KeyValuesFromKeyValueRepo],
- * exposing a full one-to-many read-write interface.
+ * Adapts collection-valued entries to individual reads and writes with [KeyValuesFromKeyValueRepo].
  *
- * @param K The type of keys
- * @param V The type of individual values within each iterable
- * @param VI The iterable type storing multiple values per key
- * @param listToValuesIterable Converter from [List] of values to [VI] used when persisting changes
- * @return [KeyValuesFromKeyValueRepo] delegating to this repo
+ * @param listToValuesIterable Builds the collection to write back. Preserve the supplied order
+ * of distinct values so the existing elements remain a prefix after each append.
  */
 fun <K, V, VI : Iterable<V>> KeyValueRepo<K, VI>.asKeyValuesRepo(
     listToValuesIterable: suspend (List<V>) -> VI
 ): KeyValuesFromKeyValueRepo<K, V, VI> = KeyValuesFromKeyValueRepo(this, listToValuesIterable)
 
 /**
- * Wraps this [KeyValueRepo] (mapping keys to [List]s) as a [KeyValuesFromKeyValueRepo].
- * Uses identity conversion for the list iterable.
- *
- * @param K The type of keys
- * @param V The type of individual values
- * @return [KeyValuesFromKeyValueRepo] delegating to this repo with [List] as the iterable type
+ * Adapts a list-valued repository by retaining the first occurrence of each value per key.
  */
 @JvmName("asListKeyValuesRepo")
 @JsName("asListKeyValuesRepo")
 fun <K, V> KeyValueRepo<K, List<V>>.asKeyValuesRepo(): KeyValuesFromKeyValueRepo<K, V, List<V>> = asKeyValuesRepo { it }
 
 /**
- * Wraps this [KeyValueRepo] (mapping keys to [Set]s) as a [KeyValuesFromKeyValueRepo].
- * Converts lists to sets when persisting changes, ensuring value uniqueness per key.
- *
- * @param K The type of keys
- * @param V The type of individual values
- * @return [KeyValuesFromKeyValueRepo] delegating to this repo with [Set] as the iterable type
+ * Stores the distinct values in insertion order. Appending an existing value leaves the set
+ * unchanged and produces no addition event. The backing repository must preserve iteration
+ * order even when replacing a set with the same elements in a different order.
  */
 @JvmName("asSetKeyValuesRepo")
 @JsName("asSetKeyValuesRepo")

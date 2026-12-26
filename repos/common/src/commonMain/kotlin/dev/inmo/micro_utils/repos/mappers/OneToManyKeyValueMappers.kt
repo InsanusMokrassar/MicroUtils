@@ -6,21 +6,17 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 /**
- * Read-only one-to-many key-values repository adapter that applies type mapping via [MapperRepo].
- * Converts outer (From) key/value types to inner (To) types before delegating to [to],
- * and converts results back from inner to outer types.
+ * Converts query keys and filters, then maps each result from [to] individually. The
+ * delegate determines list order and page boundaries. Conversions must preserve distinct keys and values.
  *
- * @param FromKey The outer key type exposed by this repo
- * @param FromValue The outer value type exposed by this repo
- * @param ToKey The inner key type used by the underlying [to] repo
- * @param ToValue The inner value type used by the underlying [to] repo
- * @param to The underlying [ReadKeyValuesRepo] to delegate operations to
- * @param mapper The [MapperRepo] providing bidirectional key/value type conversions
+ * @param to Repository holding the original lists.
+ * @param mapper Converts keys and individual list elements in both directions.
  */
 open class MapperReadKeyValuesRepo<FromKey, FromValue, ToKey, ToValue>(
     private val to: ReadKeyValuesRepo<ToKey, ToValue>,
     mapper: MapperRepo<FromKey, FromValue, ToKey, ToValue>
 ) : ReadKeyValuesRepo<FromKey, FromValue>, MapperRepo<FromKey, FromValue, ToKey, ToValue> by mapper {
+    /** Reads the converted key and maps each occurrence on the returned page in order. */
     override suspend fun get(
         k: FromKey,
         pagination: Pagination,
@@ -35,6 +31,7 @@ open class MapperReadKeyValuesRepo<FromKey, FromValue, ToKey, ToValue>(
         )
     }
 
+    /** Converts the delegate's page of distinct keys, preserving its total and order. */
     override suspend fun keys(
         pagination: Pagination,
         reversed: Boolean
@@ -47,6 +44,7 @@ open class MapperReadKeyValuesRepo<FromKey, FromValue, ToKey, ToValue>(
         )
     }
 
+    /** Maps [v] before filtering and converts each matching key on the delegate's page. */
     override suspend fun keys(
         v: FromValue,
         pagination: Pagination,
@@ -61,40 +59,31 @@ open class MapperReadKeyValuesRepo<FromKey, FromValue, ToKey, ToValue>(
         )
     }
 
+    /** Tests the converted key directly in the delegate. */
     override suspend fun contains(k: FromKey): Boolean = to.contains(k.toOutKey())
+    /** Converts both the key and the element before testing membership. */
     override suspend fun contains(k: FromKey, v: FromValue): Boolean = to.contains(k.toOutKey(), v.toOutValue())
 
+    /** Uses the delegate's total number of distinct pairs without reading the lists. */
     override suspend fun count(): Long = to.count()
+    /** Asks the delegate for the length of the list under the converted key. */
     override suspend fun count(k: FromKey): Long = to.count(k.toOutKey())
 }
 
-/**
- * Wraps this [ReadKeyValuesRepo] with a [MapperRepo] to expose a mapped [ReadKeyValuesRepo].
- *
- * @param FromKey The outer key type
- * @param FromValue The outer value type
- * @param ToKey The inner key type
- * @param ToValue The inner value type
- * @param mapper The [MapperRepo] providing bidirectional type conversions
- * @return [MapperReadKeyValuesRepo] wrapping this repo
- */
+/** Exposes [MapperReadKeyValuesRepo] with [mapper] handling keys and values for every query. */
 @Suppress("NOTHING_TO_INLINE")
 inline fun <FromKey, FromValue, ToKey, ToValue> ReadKeyValuesRepo<ToKey, ToValue>.withMapper(
     mapper: MapperRepo<FromKey, FromValue, ToKey, ToValue>
 ): ReadKeyValuesRepo<FromKey, FromValue> = MapperReadKeyValuesRepo(this, mapper)
 
 /**
- * Wraps this [ReadKeyValuesRepo] with inline conversion lambdas to expose a mapped [ReadKeyValuesRepo].
+ * Creates a [MapperReadKeyValuesRepo] from conversion functions. Keys and value filters use
+ * the forward conversions. Results use the reverse conversions. Omitted functions use casts.
  *
- * @param FromKey The outer key type
- * @param FromValue The outer value type
- * @param ToKey The inner key type
- * @param ToValue The inner value type
- * @param keyFromToTo Converts outer key to inner key; defaults to unchecked cast
- * @param valueFromToTo Converts outer value to inner value; defaults to unchecked cast
- * @param keyToToFrom Converts inner key to outer key; defaults to unchecked cast
- * @param valueToToFrom Converts inner value to outer value; defaults to unchecked cast
- * @return [MapperReadKeyValuesRepo] wrapping this repo
+ * @param keyFromToTo Converts a caller's key to a stored key.
+ * @param valueFromToTo Converts a caller's value to its stored representation.
+ * @param keyToToFrom Restores a caller's key from a stored key.
+ * @param valueToToFrom Restores a caller's value from its stored representation.
  */
 @Suppress("NOTHING_TO_INLINE")
 inline fun <reified FromKey, reified FromValue, reified ToKey, reified ToValue> ReadKeyValuesRepo<ToKey, ToValue>.withMapper(
@@ -107,82 +96,90 @@ inline fun <reified FromKey, reified FromValue, reified ToKey, reified ToValue> 
 )
 
 /**
- * Write-only one-to-many key-values repository adapter that applies type mapping via [MapperRepo].
- * Converts outer (From) key/value types to inner (To) types before delegating writes to [to],
- * and maps emitted flow values back from inner to outer types.
+ * Converts each key and each list element before passing the batch to [to]. Conversions
+ * retain list order. The delegate ignores repeated values. Distinct keys must stay distinct because each
+ * batch is rebuilt as a map. Events are converted back as they are collected.
  *
- * @param FromKey The outer key type exposed by this repo
- * @param FromValue The outer value type exposed by this repo
- * @param ToKey The inner key type used by the underlying [to] repo
- * @param ToValue The inner value type used by the underlying [to] repo
- * @param to The underlying [WriteKeyValuesRepo] to delegate operations to
- * @param mapper The [MapperRepo] providing bidirectional key/value type conversions
+ * @param to Repository handling all changes and supplying the notification flows.
+ * @param mapper Converts keys and individual elements between exposed and stored types.
  */
 open class MapperWriteKeyValuesRepo<FromKey, FromValue, ToKey, ToValue>(
     private val to: WriteKeyValuesRepo<ToKey, ToValue>,
     mapper: MapperRepo<FromKey, FromValue, ToKey, ToValue>
 ) : WriteKeyValuesRepo<FromKey, FromValue>, MapperRepo<FromKey, FromValue, ToKey, ToValue> by mapper {
+    /** Map each complete snapshot, retaining deletion markers and equal assignments. */
+    override val onListsChanged = to.onListsChanged?.map { changes ->
+        changes.entries.associate { (key, values) ->
+            key.toInnerKey() to values?.map {
+                it.toInnerValue()
+            }
+        }
+    }
+
+    /** Preserve separate assignment streams when the backing KV source has no combined snapshots. */
+    override val onListAssigned = to.onListAssigned?.map { (key, values) ->
+        key.toInnerKey() to values.map {
+            it.toInnerValue()
+        }
+    }
+
+    /** Converts the key and element of each addition event. */
     override val onNewValue: Flow<Pair<FromKey, FromValue>> = to.onNewValue.map { (k, v) ->
         k.toInnerKey() to v.toInnerValue()
     }
+    /** Converts each removed occurrence reported by the delegate. */
     override val onValueRemoved: Flow<Pair<FromKey, FromValue>> = to.onValueRemoved.map { (k, v) ->
         k.toInnerKey() to v.toInnerValue()
     }
+    /** Maps the cleared key without loading its previous list. */
     override val onDataCleared: Flow<FromKey> = to.onDataCleared.map { k ->
         k.toInnerKey()
     }
 
+    /** Converts every list in order and passes all appends to the delegate in one call. */
     override suspend fun add(toAdd: Map<FromKey, List<FromValue>>) = to.add(
         toAdd.map { (k, v) ->
             k.toOutKey() to v.map { it.toOutValue() }
         }.toMap()
     )
 
+    /** Converts the requested keys and elements before the delegate removes matching occurrences. */
     override suspend fun remove(toRemove: Map<FromKey, List<FromValue>>) = to.remove(
         toRemove.map { (k, v) ->
             k.toOutKey() to v.map { it.toOutValue() }
         }.toMap()
     )
 
+    /** Converts [v] once and asks the delegate to remove every occurrence across all keys. */
     override suspend fun removeWithValue(v: FromValue) = to.removeWithValue(v.toOutValue())
 
+    /** Maps complete replacement lists in order, retaining empty lists as deletion requests. */
     override suspend fun set(toSet: Map<FromKey, List<FromValue>>) {
         to.set(
             toSet.map { (k, vs) -> k.toOutKey() to vs.map { v -> v.toOutValue() } }.toMap()
         )
     }
 
+    /** Clears the entire list at the converted key. */
     override suspend fun clear(k: FromKey) = to.clear(k.toOutKey())
+    /** Converts [v] and asks the delegate to clear every list containing that value. */
     override suspend fun clearWithValue(v: FromValue) = to.clearWithValue(v.toOutValue())
 }
 
-/**
- * Wraps this [WriteKeyValuesRepo] with a [MapperRepo] to expose a mapped [WriteKeyValuesRepo].
- *
- * @param FromKey The outer key type
- * @param FromValue The outer value type
- * @param ToKey The inner key type
- * @param ToValue The inner value type
- * @param mapper The [MapperRepo] providing bidirectional type conversions
- * @return [MapperWriteKeyValuesRepo] wrapping this repo
- */
+/** Adapts writes and change notifications through [mapper] using [MapperWriteKeyValuesRepo]. */
 @Suppress("NOTHING_TO_INLINE")
 inline fun <FromKey, FromValue, ToKey, ToValue> WriteKeyValuesRepo<ToKey, ToValue>.withMapper(
     mapper: MapperRepo<FromKey, FromValue, ToKey, ToValue>
 ): WriteKeyValuesRepo<FromKey, FromValue> = MapperWriteKeyValuesRepo(this, mapper)
 
 /**
- * Wraps this [WriteKeyValuesRepo] with inline conversion lambdas to expose a mapped [WriteKeyValuesRepo].
+ * Creates a [MapperWriteKeyValuesRepo] from conversion functions. Writes use the forward
+ * conversions and events use the reverse conversions. Omitted functions use casts.
  *
- * @param FromKey The outer key type
- * @param FromValue The outer value type
- * @param ToKey The inner key type
- * @param ToValue The inner value type
- * @param keyFromToTo Converts outer key to inner key; defaults to unchecked cast
- * @param valueFromToTo Converts outer value to inner value; defaults to unchecked cast
- * @param keyToToFrom Converts inner key to outer key; defaults to unchecked cast
- * @param valueToToFrom Converts inner value to outer value; defaults to unchecked cast
- * @return [MapperWriteKeyValuesRepo] wrapping this repo
+ * @param keyFromToTo Converts a caller's key to a stored key.
+ * @param valueFromToTo Converts a caller's value to its stored representation.
+ * @param keyToToFrom Restores a caller's key from a stored key.
+ * @param valueToToFrom Restores a caller's value from its stored representation.
  */
 @Suppress("NOTHING_TO_INLINE")
 inline fun <reified FromKey, reified FromValue, reified ToKey, reified ToValue> WriteKeyValuesRepo<ToKey, ToValue>.withMapper(
@@ -195,15 +192,11 @@ inline fun <reified FromKey, reified FromValue, reified ToKey, reified ToValue> 
 )
 
 /**
- * Full one-to-many key-values repository adapter that applies type mapping via [MapperRepo].
- * Composes [MapperReadKeyValuesRepo] and [MapperWriteKeyValuesRepo] for read and write delegation.
+ * Combines [MapperReadKeyValuesRepo] and [MapperWriteKeyValuesRepo] over the same lists.
+ * Both delegates share the key and element conversions used for queries, writes and events.
  *
- * @param FromKey The outer key type exposed by this repo
- * @param FromValue The outer value type exposed by this repo
- * @param ToKey The inner key type used by the underlying [to] repo
- * @param ToValue The inner value type used by the underlying [to] repo
- * @param to The underlying [KeyValuesRepo] to delegate operations to
- * @param mapper The [MapperRepo] providing bidirectional key/value type conversions
+ * @param to Repository that owns the ordered lists.
+ * @param mapper Bidirectional conversions for keys and individual list elements.
  */
 @Suppress("DELEGATED_MEMBER_HIDES_SUPERTYPE_OVERRIDE")
 open class MapperKeyValuesRepo<FromKey, FromValue, ToKey, ToValue>(
@@ -214,33 +207,20 @@ open class MapperKeyValuesRepo<FromKey, FromValue, ToKey, ToValue>(
     ReadKeyValuesRepo<FromKey, FromValue> by MapperReadKeyValuesRepo(to, mapper),
     WriteKeyValuesRepo<FromKey, FromValue> by MapperWriteKeyValuesRepo(to, mapper)
 
-/**
- * Wraps this [KeyValuesRepo] with a [MapperRepo] to expose a mapped [KeyValuesRepo].
- *
- * @param FromKey The outer key type
- * @param FromValue The outer value type
- * @param ToKey The inner key type
- * @param ToValue The inner value type
- * @param mapper The [MapperRepo] providing bidirectional type conversions
- * @return [MapperKeyValuesRepo] wrapping this repo
- */
+/** Uses [mapper] for queries, mutations and change notifications on this [KeyValuesRepo]. */
 @Suppress("NOTHING_TO_INLINE")
 inline fun <FromKey, FromValue, ToKey, ToValue> KeyValuesRepo<ToKey, ToValue>.withMapper(
     mapper: MapperRepo<FromKey, FromValue, ToKey, ToValue>
 ): KeyValuesRepo<FromKey, FromValue> = MapperKeyValuesRepo(this, mapper)
 
 /**
- * Wraps this [KeyValuesRepo] with inline conversion lambdas to expose a mapped [KeyValuesRepo].
+ * Creates a [MapperKeyValuesRepo] with shared conversions for reads, writes and events.
+ * Supply functions for incompatible key and value types. Omitted functions use casts.
  *
- * @param FromKey The outer key type
- * @param FromValue The outer value type
- * @param ToKey The inner key type
- * @param ToValue The inner value type
- * @param keyFromToTo Converts outer key to inner key; defaults to unchecked cast
- * @param valueFromToTo Converts outer value to inner value; defaults to unchecked cast
- * @param keyToToFrom Converts inner key to outer key; defaults to unchecked cast
- * @param valueToToFrom Converts inner value to outer value; defaults to unchecked cast
- * @return [MapperKeyValuesRepo] wrapping this repo
+ * @param keyFromToTo Converts a caller's key to a stored key.
+ * @param valueFromToTo Converts a caller's value to its stored representation.
+ * @param keyToToFrom Restores a caller's key from a stored key.
+ * @param valueToToFrom Restores a caller's value from its stored representation.
  */
 @Suppress("NOTHING_TO_INLINE")
 inline fun <reified FromKey, reified FromValue, reified ToKey, reified ToValue> KeyValuesRepo<ToKey, ToValue>.withMapper(

@@ -12,16 +12,12 @@ import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
 
 /**
- * Code in this function mostly duplicates Exposed [SchemaUtils.createMissingTablesAndColumns]. It made due to deprecation
- * status of the last one and potential lost of it in future updates.
+ * Initializes [tables] on [database]. Exposed prepares statements to create missing tables, add missing
+ * columns and reconcile the remaining schema differences. Each phase commits independently, so a later
+ * failure can leave earlier changes in place.
  *
- * Code doing:
- *
- * * Creating missed tables
- * * Altering missed tables (where possible)
- * * Calculate problems with [checkMappingConsistence] and add them in execution too
- *
- * All changes made in [transaction] with [database] as its `db` argument
+ * @param inBatch Execute each phase's statements as a batch when true.
+ * @param withLogs Log preparation and execution times and enable Exposed schema diagnostics.
  */
 fun initTablesInTransaction(vararg tables: Table, database: Database, inBatch: Boolean = false, withLogs: Boolean = true) {
     transaction(database) {
@@ -75,11 +71,14 @@ fun initTablesInTransaction(vararg tables: Table, database: Database, inBatch: B
     }
 }
 
+/** Runs [initTablesInTransaction] for this table using the supplied batching and logging options. */
 fun Table.initTable(database: Database, inBatch: Boolean, withLogs: Boolean) {
     initTablesInTransaction(this, database = database, inBatch = inBatch, withLogs = withLogs)
 }
+/** Initializes this table on [database] with logging enabled and statements executed individually. */
 fun Table.initTable(database: Database) {
     initTable(database = database, inBatch = false, withLogs = true)
 }
 
+/** Initializes the repository table on [ExposedRepo.database] once its columns have been declared. */
 fun <T> T.initTable() where T: ExposedRepo, T: Table = initTable(database)

@@ -1,6 +1,5 @@
 package dev.inmo.micro_utils.repos.pagination
 
-import dev.inmo.micro_utils.common.toCoercedInt
 import dev.inmo.micro_utils.pagination.*
 import dev.inmo.micro_utils.pagination.utils.getAllWithNextPaging
 import dev.inmo.micro_utils.repos.ReadKeyValuesRepo
@@ -31,7 +30,8 @@ suspend inline fun <Key, Value, REPO : ReadKeyValuesRepo<Key, Value>> REPO.getAl
 
 /**
  * Retrieves all key-to-list-of-values pairs from a [ReadKeyValuesRepo] by iterating all pages.
- * Uses [maxPagePagination] as the starting pagination and [methodCaller] to fetch each page of keys.
+ * Requests at least one key per page using [defaultPaginationPageSize]. The number of values
+ * can be zero even when [methodCaller] returns keys with stored empty lists.
  *
  * @param Key The type of keys in the repository
  * @param Value The type of values associated with keys
@@ -42,4 +42,7 @@ suspend inline fun <Key, Value, REPO : ReadKeyValuesRepo<Key, Value>> REPO.getAl
 suspend inline fun <Key, Value, REPO : ReadKeyValuesRepo<Key, Value>> REPO.getAll(
     @Suppress("REDUNDANT_INLINE_SUSPEND_FUNCTION_TYPE")
     crossinline methodCaller: suspend REPO.(Pagination) -> PaginationResult<Key>
-): List<Pair<Key, List<Value>>> = getAll(maxPagePagination(), methodCaller)
+): List<Pair<Key, List<Value>>> = getAll(
+    pagination = FirstPagePagination(size = defaultPaginationPageSize.coerceAtLeast(minimumValue = 1)),
+    methodCaller = methodCaller
+)

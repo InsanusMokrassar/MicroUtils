@@ -10,6 +10,7 @@ import io.ktor.client.plugins.websocket.*
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.http.URLProtocol
 import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
@@ -98,6 +99,16 @@ inline fun <reified T : Any> HttpClient.openSecureWebSocketFlow(
  */
 inline fun <reified T : Any> HttpClient.createStandardWebsocketFlow(
     url: String,
-    noinline checkReconnection: suspend (Throwable?) -> Boolean = { true },
+    noinline checkReconnection: suspend (Throwable?) -> Boolean = { failure ->
+        if (failure != null) delay(timeMillis = 1_000L)
+        true
+    },
     noinline requestBuilder: HttpRequestBuilder.() -> Unit = {}
-): Flow<T> = openWebSocketFlow(url, checkReconnection, requestBuilder)
+): Flow<T> = openWebSocketFlow(url, checkReconnection) {
+    when (this.url.protocol) {
+        URLProtocol.HTTP -> this.url.protocol = URLProtocol.WS
+        URLProtocol.HTTPS -> this.url.protocol = URLProtocol.WSS
+    }
+
+    requestBuilder()
+}
