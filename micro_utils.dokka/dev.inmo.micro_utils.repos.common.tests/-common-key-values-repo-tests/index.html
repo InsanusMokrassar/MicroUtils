@@ -43,7 +43,7 @@
         </button>
         <div class="navigation-controls--break ui-kit_mobile-only"></div>
         <div class="library-version" id="library-version">
-0.33.3        </div>
+0.34.0        </div>
         <div class="navigation-controls">
         <ul class="filter-section filter-section_loading" id="filter-section" aria-label="Target filter">
                 <button class="platform-tag platform-selector common-like" data-active="" aria-pressed="true"
@@ -107,7 +107,7 @@
   <div class="breadcrumbs"><a href="../../../index.html">micro_utils.dokka</a><span class="delimiter">/</span><a href="../index.html">dev.inmo.micro_utils.repos.common.tests</a><span class="delimiter">/</span><span class="current">CommonKeyValuesRepoTests</span></div>
   <div class="cover ">
     <h1 class="cover"><span>Common</span><wbr></wbr><span>Key</span><wbr></wbr><span>Values</span><wbr></wbr><span>Repo</span><wbr></wbr><span><span>Tests</span></span></h1>
-    <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">abstract </span><span class="token keyword">class </span><a href="index.html">CommonKeyValuesRepoTests</a> : <a href="../-common-repo-tests/index.html">CommonRepoTests</a><span class="token operator">&lt;</span><a href="../../dev.inmo.micro_utils.repos/-key-values-repo/index.html">KeyValuesRepo</a><span class="token operator">&lt;</span><a href="https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/-string/index.html">String</a><span class="token punctuation">, </span><a href="https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/-string/index.html">String</a><span class="token operator">&gt;</span><span class="token operator">&gt; </span><span class="source-link-wrapper"><span class="source-link" data-element-type="source-link">(<a href="https://github.com/InsanusMokrassar/MicroUtils/blob/master//repos/common/tests/src/commonMain/kotlin/CommonKeyValuesRepoTests.kt#L12">source</a>)</span></span></div></div></div>
+    <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">abstract </span><span class="token keyword">class </span><a href="index.html">CommonKeyValuesRepoTests</a> : <a href="../-common-repo-tests/index.html">CommonRepoTests</a><span class="token operator">&lt;</span><a href="../../dev.inmo.micro_utils.repos/-key-values-repo/index.html">KeyValuesRepo</a><span class="token operator">&lt;</span><a href="https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/-string/index.html">String</a><span class="token punctuation">, </span><a href="https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/-string/index.html">String</a><span class="token operator">&gt;</span><span class="token operator">&gt; </span><span class="source-link-wrapper"><span class="source-link" data-element-type="source-link">(<a href="https://github.com/InsanusMokrassar/MicroUtils/blob/master//repos/common/tests/src/commonMain/kotlin/CommonKeyValuesRepoTests.kt#L18">source</a>)</span></span></div><p class="paragraph">Registers the ordered-list scenarios on every platform. The fixture can provide separate read and write implementations over shared storage or a single combined repository.</p></div></div>
   </div>
   <div class="tabbedcontent">
     <div class="tabs-section" tabs-section="tabs-section"><button class="section-tab" data-active="" data-togglable="CONSTRUCTOR,TYPE,PROPERTY,FUNCTION">Members</button></div>
@@ -143,7 +143,7 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="adds-values-to-keys.html"><span class="token function">addsValuesToKeys</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="adds-values-to-keys.html"><span class="token function">addsValuesToKeys</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks appending to existing and missing lists.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -158,7 +158,7 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="checks-whether-key-contains-value.html"><span class="token function">checksWhetherKeyContainsValue</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="checks-whether-key-contains-value.html"><span class="token function">checksWhetherKeyContainsValue</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks membership under the requested key.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -173,22 +173,7 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="checks-whether-key-exists.html"><span class="token function">checksWhetherKeyExists</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
-                </div>
-              </div>
-            </div>
-          </div>
-<a data-name="141499231%2FFunctions%2F-1457309097" anchor-label="clearsMatchingValueAndDropsEmptyKeys" id="141499231%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
-          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
-            <div class="main-subrow keyValue ">
-              <div class=""><span class="inline-flex">
-                  <div><a href="clears-matching-value-and-drops-empty-keys.html"><span>clears</span><wbr></wbr><span>Matching</span><wbr></wbr><span>Value</span><wbr></wbr><span>And</span><wbr></wbr><span>Drops</span><wbr></wbr><span>Empty</span><wbr></wbr><span><span>Keys</span></span></a></div>
-<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="141499231%2FFunctions%2F-1457309097"></span>
-                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
-                  </span></span></div>
-              <div>
-                <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="clears-matching-value-and-drops-empty-keys.html"><span class="token function">clearsMatchingValueAndDropsEmptyKeys</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="checks-whether-key-exists.html"><span class="token function">checksWhetherKeyExists</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks present and missing lists.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -203,7 +188,22 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="clears-values-for-key.html"><span class="token function">clearsValuesForKey</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="clears-values-for-key.html"><span class="token function">clearsValuesForKey</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks explicit list deletion and its event.</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="110856140%2FFunctions%2F-1457309097" anchor-label="concurrentAppendsKeepOnePair" id="110856140%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="concurrent-appends-keep-one-pair.html"><span>concurrent</span><wbr></wbr><span>Appends</span><wbr></wbr><span>Keep</span><wbr></wbr><span>One</span><wbr></wbr><span><span>Pair</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="110856140%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="concurrent-appends-keep-one-pair.html"><span class="token function">concurrentAppendsKeepOnePair</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Concurrent appends to the same key must create just one copy of the value.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -218,7 +218,7 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="counts-all-key-value-pairs.html"><span class="token function">countsAllKeyValuePairs</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="counts-all-key-value-pairs.html"><span class="token function">countsAllKeyValuePairs</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks distinct key-value pairs in empty and populated storage.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -233,7 +233,7 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="counts-values-by-key.html"><span class="token function">countsValuesByKey</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="counts-values-by-key.html"><span class="token function">countsValuesByKey</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks lengths of present and missing lists.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -248,7 +248,22 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="creating-works-properly.html"><span class="token function">creatingWorksProperly</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="creating-works-properly.html"><span class="token function">creatingWorksProperly</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Repeat concurrent assignments across independent keys and append one more value per key.</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="1429413818%2FFunctions%2F-1457309097" anchor-label="emptyPagesPreserveRequestedWindow" id="1429413818%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="empty-pages-preserve-requested-window.html"><span>empty</span><wbr></wbr><span>Pages</span><wbr></wbr><span>Preserve</span><wbr></wbr><span>Requested</span><wbr></wbr><span><span>Window</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="1429413818%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="empty-pages-preserve-requested-window.html"><span class="token function">emptyPagesPreserveRequestedWindow</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks missing lists and unmatched filters.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -263,7 +278,7 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="gets-all-entries.html"><span class="token function">getsAllEntries</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="gets-all-entries.html"><span class="token function">getsAllEntries</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks full maps and reversal of each list.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -278,7 +293,7 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="gets-all-values-for-key.html"><span class="token function">getsAllValuesForKey</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="gets-all-values-for-key.html"><span class="token function">getsAllValuesForKey</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks full lists and reverse reads.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -293,7 +308,7 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="gets-keys-by-pagination.html"><span class="token function">getsKeysByPagination</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="gets-keys-by-pagination.html"><span class="token function">getsKeysByPagination</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks distinct key pages in repository order.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -308,7 +323,7 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="gets-keys-matching-value.html"><span class="token function">getsKeysMatchingValue</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="gets-keys-matching-value.html"><span class="token function">getsKeysMatchingValue</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks that repeated matches contribute one key.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -323,7 +338,127 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="gets-values-for-key-by-pagination.html"><span class="token function">getsValuesForKeyByPagination</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="gets-values-for-key-by-pagination.html"><span class="token function">getsValuesForKeyByPagination</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks list pages in both directions.</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="-1052425161%2FFunctions%2F-1457309097" anchor-label="ignoresEmptyAppendsAndBatches" id="-1052425161%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="ignores-empty-appends-and-batches.html"><span>ignores</span><wbr></wbr><span>Empty</span><wbr></wbr><span>Appends</span><wbr></wbr><span>And</span><wbr></wbr><span><span>Batches</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-1052425161%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="ignores-empty-appends-and-batches.html"><span class="token function">ignoresEmptyAppendsAndBatches</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks that empty inputs leave storage and addition events untouched.</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="-366564107%2FFunctions%2F-1457309097" anchor-label="ignoresMissingKeysAndValues" id="-366564107%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="ignores-missing-keys-and-values.html"><span>ignores</span><wbr></wbr><span>Missing</span><wbr></wbr><span>Keys</span><wbr></wbr><span>And</span><wbr></wbr><span><span>Values</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-366564107%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="ignores-missing-keys-and-values.html"><span class="token function">ignoresMissingKeysAndValues</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks deletion requests without matches.</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="996425066%2FFunctions%2F-1457309097" anchor-label="R01ClearsEveryKeyContainingTheValue" id="996425066%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="-r01-clears-every-key-containing-the-value.html"><span>R01Clears</span><wbr></wbr><span>Every</span><wbr></wbr><span>Key</span><wbr></wbr><span>Containing</span><wbr></wbr><span>The</span><wbr></wbr><span><span>Value</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="996425066%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="-r01-clears-every-key-containing-the-value.html"><span class="token function">R01ClearsEveryKeyContainingTheValue</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">R01. Checks whole-list deletion by value.</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="-771540311%2FFunctions%2F-1457309097" anchor-label="R42AddIgnoresRepeatedValues" id="-771540311%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="-r42-add-ignores-repeated-values.html"><span>R42Add</span><wbr></wbr><span>Ignores</span><wbr></wbr><span>Repeated</span><wbr></wbr><span><span>Values</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-771540311%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="-r42-add-ignores-repeated-values.html"><span class="token function">R42AddIgnoresRepeatedValues</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">R42. Checks addition events, counts and pages after repeated inputs.</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="-1954956560%2FFunctions%2F-1457309097" anchor-label="R42BatchesKeepEveryListForTheSameKey" id="-1954956560%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="-r42-batches-keep-every-list-for-the-same-key.html"><span>R42Batches</span><wbr></wbr><span>Keep</span><wbr></wbr><span>Every</span><wbr></wbr><span>List</span><wbr></wbr><span>For</span><wbr></wbr><span>The</span><wbr></wbr><span>Same</span><wbr></wbr><span><span>Key</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-1954956560%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="-r42-batches-keep-every-list-for-the-same-key.html"><span class="token function">R42BatchesKeepEveryListForTheSameKey</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">R42. Checks batches containing the same key more than once.</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="-1212192514%2FFunctions%2F-1457309097" anchor-label="R42RemoveReportsEachPairOnce" id="-1212192514%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="-r42-remove-reports-each-pair-once.html"><span>R42Remove</span><wbr></wbr><span>Reports</span><wbr></wbr><span>Each</span><wbr></wbr><span>Pair</span><wbr></wbr><span><span>Once</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-1212192514%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="-r42-remove-reports-each-pair-once.html"><span class="token function">R42RemoveReportsEachPairOnce</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">R42. Checks removal events and surviving values across matching keys.</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="2107316257%2FFunctions%2F-1457309097" anchor-label="R42SetKeepsFirstOccurrencesAndEmptyDeletes" id="2107316257%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="-r42-set-keeps-first-occurrences-and-empty-deletes.html"><span>R42Set</span><wbr></wbr><span>Keeps</span><wbr></wbr><span>First</span><wbr></wbr><span>Occurrences</span><wbr></wbr><span>And</span><wbr></wbr><span>Empty</span><wbr></wbr><span><span>Deletes</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="2107316257%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="-r42-set-keeps-first-occurrences-and-empty-deletes.html"><span class="token function">R42SetKeepsFirstOccurrencesAndEmptyDeletes</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">R42. Checks replacement order, uniqueness and deletion.</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="1025017003%2FFunctions%2F-1457309097" anchor-label="readsEmptyRepository" id="1025017003%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="reads-empty-repository.html"><span>reads</span><wbr></wbr><span>Empty</span><wbr></wbr><span><span>Repository</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="1025017003%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="reads-empty-repository.html"><span class="token function">readsEmptyRepository</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks key pages and whole-map reads in an empty repository.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -338,7 +473,7 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="removes-matching-value-from-all-keys.html"><span class="token function">removesMatchingValueFromAllKeys</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="removes-matching-value-from-all-keys.html"><span class="token function">removesMatchingValueFromAllKeys</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks removal by value with surviving siblings.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -353,7 +488,7 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="removes-specific-values-from-keys.html"><span class="token function">removesSpecificValuesFromKeys</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="removes-specific-values-from-keys.html"><span class="token function">removesSpecificValuesFromKeys</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks a removal batch with both matches and misses.</p></div></div></div>
                 </div>
               </div>
             </div>
@@ -368,7 +503,22 @@
                   </span></span></div>
               <div>
                 <div class="title">
-                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="replaces-values-for-key.html"><span class="token function">replacesValuesForKey</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>runTest</div></div></div>
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="replaces-values-for-key.html"><span class="token function">replacesValuesForKey</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks that a replacement leaves unmentioned keys intact.</p></div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+<a data-name="-1490097405%2FFunctions%2F-1457309097" anchor-label="reportsWholeListChangesWhenAvailable" id="-1490097405%2FFunctions%2F-1457309097" data-filterable-set=":micro_utils.dokka/commonMain"></a>
+          <div class="table-row table-row_content" data-filterable-current=":micro_utils.dokka/commonMain" data-filterable-set=":micro_utils.dokka/commonMain">
+            <div class="main-subrow keyValue ">
+              <div class=""><span class="inline-flex">
+                  <div><a href="reports-whole-list-changes-when-available.html"><span>reports</span><wbr></wbr><span>Whole</span><wbr></wbr><span>List</span><wbr></wbr><span>Changes</span><wbr></wbr><span>When</span><wbr></wbr><span><span>Available</span></span></a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-1490097405%2FFunctions%2F-1457309097"></span>
+                    <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+                  </span></span></div>
+              <div>
+                <div class="title">
+                  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":micro_utils.dokka/commonMain"><div class="symbol monospace"><span class="token keyword">fun </span><a href="reports-whole-list-changes-when-available.html"><span class="token function">reportsWholeListChangesWhenAvailable</span></a><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token operator">: </span>TestResult</div><div class="brief "><p class="paragraph">Checks required clear events and any supported whole-list notifications.</p></div></div></div>
                 </div>
               </div>
             </div>
