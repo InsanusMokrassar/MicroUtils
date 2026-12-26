@@ -17,6 +17,8 @@ import dev.inmo.micro_utils.repos.transforms.kvs.asKeyValuesRepo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -225,6 +227,93 @@ class CacheNotificationTests {
         assertEquals(
             expected = source.getAll(),
             actual = fallback.getAll(),
+        )
+    }
+
+    /** A pending creation must never put a deleted record back, even before the next refresh. */
+    @Test
+    fun delayedLookupCannotUndoDirectDeletion() = runTest {
+        val data = objects()
+        val release = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val source = object : CRUDRepo<Int, Int, Int> by data {
+            /** Capture the record before the direct deletion and finish the lookup afterwards. */
+            override suspend fun getById(id: Int): Int? {
+                val value = data.getById(id = id)
+                if (id == 7 && started.complete(value = Unit)) {
+                    release.await()
+                }
+                return value
+            }
+        }
+        val storage = MapKeyValueRepo<Int, Int>()
+        val assignments = mutableListOf<Int>()
+        backgroundScope.launch {
+            storage.onNewValue.collect {
+                assignments.add(element = it.first)
+            }
+        }
+        val repo = DirectFullCRUDCacheRepo(
+            crudRepo = source,
+            kvCache = storage,
+            scope = backgroundScope,
+            skipStartInvalidate = true,
+            idGetter = { it },
+        )
+
+        data.create(values = listOf(7, 8))
+        started.await()
+        repo.deleteById(ids = listOf(element = 7))
+        release.complete(value = Unit)
+        runCurrent()
+
+        assertFalse(actual = 7 in assignments)
+        assertEquals(
+            expected = data.getAll(),
+            actual = storage.getAll(),
+        )
+    }
+
+    /** A snapshot installed by the read delegate must invalidate an earlier background lookup. */
+    @Test
+    fun delayedLookupCannotOverwriteReplacedSnapshot() = runTest {
+        val data = objects()
+        val release = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val source = object : CRUDRepo<Int, Int, Int> by data {
+            /** The explicit reload is the only notification of the replacement. */
+            override val updatedObjectsFlow = emptyFlow<Int>()
+
+            /** Let the reload finish between reading the original value and returning it. */
+            override suspend fun getById(id: Int): Int? {
+                val value = data.getById(id = id)
+                if (started.complete(value = Unit)) {
+                    release.await()
+                }
+                return value
+            }
+        }
+        val repo = DirectFullCRUDCacheRepo(
+            crudRepo = source,
+            kvCache = MapKeyValueRepo(),
+            scope = backgroundScope,
+            skipStartInvalidate = true,
+            idGetter = { it },
+        )
+
+        data.create(values = listOf(element = 7))
+        started.await()
+        data.update(
+            id = 7,
+            value = 17,
+        )
+        repo.invalidate()
+        release.complete(value = Unit)
+        runCurrent()
+
+        assertEquals(
+            expected = data.getAll(),
+            actual = repo.getAll(),
         )
     }
 

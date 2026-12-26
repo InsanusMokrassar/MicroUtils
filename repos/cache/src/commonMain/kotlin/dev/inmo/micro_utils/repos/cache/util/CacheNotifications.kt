@@ -226,15 +226,25 @@ internal fun <Key, Value> WriteKeyValueRepo<Key, Value>.observeKeyChanges(
  * Resolve changed IDs against the current source, including after deletion and recreation.
  * Public flows stay independent of cache batching.
  *
+ * @param refresh Resolve a readable source batch with any consistency checks required by the cache.
+ * @param update Apply event payloads directly when no lookups are available.
  * @return Creation, update and deletion subscriptions, in that order.
  */
 internal fun <ObjectType, IdType, InputType> WriteCRUDRepo<ObjectType, IdType, InputType>.observeKeyChanges(
     scope: CoroutineScope,
     idGetter: (ObjectType) -> IdType,
     update: suspend (Map<IdType, ObjectType>, List<IdType>) -> Unit,
+    refresh: suspend (List<IdType>, suspend (IdType) -> ObjectType?) -> Unit = { ids, read ->
+        refreshCacheBatch(
+            keys = ids,
+            background = true,
+            read = read,
+            update = update,
+        )
+    },
 ): List<Job> {
     if (this is CRUDRepo<ObjectType, IdType, InputType>) {
-        return observeEntries(
+        return observeKeyChanges(
             scope = scope,
             keys = listOf(
                 newObjectsFlow.map {
@@ -245,9 +255,12 @@ internal fun <ObjectType, IdType, InputType> WriteCRUDRepo<ObjectType, IdType, I
                 },
                 deletedObjectsIdsFlow,
             ),
-            read = ::getById,
-            update = update,
-        )
+        ) { batch ->
+            refresh(
+                batch,
+                ::getById,
+            )
+        }
     }
 
     val save: suspend (List<ObjectType>) -> Unit = { records ->

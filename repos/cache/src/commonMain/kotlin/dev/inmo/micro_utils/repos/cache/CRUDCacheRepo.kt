@@ -10,9 +10,11 @@ import dev.inmo.micro_utils.repos.cache.util.ActualizeAllClearMode
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
 import dev.inmo.micro_utils.repos.cache.util.applyCacheBatch
 import dev.inmo.micro_utils.repos.cache.util.observeKeyChanges
+import dev.inmo.micro_utils.repos.cache.util.refreshCacheBatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.yield
 
 /**
  * Caches records by ID on demand. The source handles pagination and counts even when some records
@@ -85,11 +87,17 @@ fun <ObjectType, IdType> ReadCRUDRepo<ObjectType, IdType>.cached(
  */
 open class WriteCRUDCacheRepo<ObjectType, IdType, InputValueType>(
     protected val parentRepo: WriteCRUDRepo<ObjectType, IdType, InputValueType>,
-    protected val kvCache: KeyValueRepo<IdType, ObjectType>,
+    kvCache: KeyValueRepo<IdType, ObjectType>,
     protected val scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
     protected val locker: SmartRWLocker = SmartRWLocker(),
     protected val idGetter: (ObjectType) -> IdType
 ) : WriteCRUDRepo<ObjectType, IdType, InputValueType>, CommonCacheRepo {
+    /** Share the revision with full snapshots and direct writes from the read delegate. */
+    private val trackedCache = kvCache as? RevisionedCache<IdType, ObjectType> ?: RevisionedCache(storage = kvCache)
+
+    /** Subclass writes under [locker] must also invalidate pending reads. */
+    protected val kvCache: KeyValueRepo<IdType, ObjectType> = trackedCache
+
     /** Created records as published by the source, independent of cache update completion. */
     override val newObjectsFlow: Flow<ObjectType> by parentRepo::newObjectsFlow
     /** Updated records from the source, forwarded without a second cache event. */
@@ -97,13 +105,48 @@ open class WriteCRUDCacheRepo<ObjectType, IdType, InputValueType>(
     /** IDs reported as deleted by the source. */
     override val deletedObjectsIdsFlow: Flow<IdType> by parentRepo::deletedObjectsIdsFlow
 
-    /** Apply each batch under one lock, reading current records when the source supports lookups. */
+    /**
+     * Read the source without the cache lock. If a write overtakes the lookup, retry the batch
+     * so unrelated IDs are still delivered even when no further notifications arrive.
+     */
+    private suspend fun refresh(
+        ids: List<IdType>,
+        read: suspend (IdType) -> ObjectType?,
+    ) {
+        while (true) {
+            val before = locker.withReadAcquire {
+                trackedCache.revision
+            }
+            var retry = false
+            refreshCacheBatch(
+                keys = ids,
+                background = true,
+                read = read,
+            ) { toSet, toUnset ->
+                locker.withWriteLock {
+                    if (before == trackedCache.revision) {
+                        trackedCache.applyCacheBatch(
+                            toSet = toSet,
+                            toUnset = toUnset,
+                        )
+                    } else {
+                        retry = true
+                    }
+                }
+            }
+            if (!retry) return
+            yield()
+        }
+    }
+
+    /** Resolve readable sources by ID. Write-only sources supply the batch contents directly. */
     private val subscriptions = parentRepo.observeKeyChanges(
         scope = scope,
         idGetter = idGetter,
+        refresh = ::refresh,
         update = { toSet, toUnset ->
             locker.withWriteLock {
-                kvCache.applyCacheBatch(
+                trackedCache.applyCacheBatch(
                     toSet = toSet,
                     toUnset = toUnset,
                 )

@@ -82,7 +82,7 @@ fun <ObjectType, IdType> ReadCRUDRepo<ObjectType, IdType>.directlyCached(
  * A failed startup load is logged, and reads then see the available cache contents.
  *
  * @param crudRepo Source of snapshots, write results and change events.
- * @param kvCache Stores the entire ID-to-object map.
+ * @param cache Shares the current revision across direct writes, refreshes and source events.
  * @param scope Owns the initial refresh and source change subscriptions.
  * @param skipStartInvalidate Use the supplied cache as it stands, without an initial fetch.
  * @param locker Coordinates cache access. Its constructor default blocks reads during startup loading.
@@ -90,25 +90,42 @@ fun <ObjectType, IdType> ReadCRUDRepo<ObjectType, IdType>.directlyCached(
  */
 open class DirectFullCRUDCacheRepo<ObjectType, IdType, InputValueType>(
     protected val crudRepo: CRUDRepo<ObjectType, IdType, InputValueType>,
-    kvCache: KeyValueRepo<IdType, ObjectType>,
-    scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
-    skipStartInvalidate: Boolean = false,
-    locker: SmartRWLocker = SmartRWLocker(writeIsLocked = !skipStartInvalidate),
-    idGetter: (ObjectType) -> IdType
+    cache: RevisionedCache<IdType, ObjectType>,
+    scope: CoroutineScope,
+    skipStartInvalidate: Boolean,
+    locker: SmartRWLocker,
+    idGetter: (ObjectType) -> IdType,
 ) : DirectFullReadCRUDCacheRepo<ObjectType, IdType>(
-    crudRepo,
-    kvCache,
-    locker,
-    idGetter
+    parentRepo = crudRepo,
+    kvCache = cache,
+    locker = locker,
+    idGetter = idGetter,
 ),
     WriteCRUDRepo<ObjectType, IdType, InputValueType> by WriteCRUDCacheRepo(
-        crudRepo,
-        kvCache,
-        scope,
-        locker,
-        idGetter
+        parentRepo = crudRepo,
+        kvCache = cache,
+        scope = scope,
+        locker = locker,
+        idGetter = idGetter,
     ),
     CRUDRepo<ObjectType, IdType, InputValueType> {
+    /** Share [kvCache] between both delegates, including protected writes by subclasses. */
+    constructor(
+        crudRepo: CRUDRepo<ObjectType, IdType, InputValueType>,
+        kvCache: KeyValueRepo<IdType, ObjectType>,
+        scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
+        skipStartInvalidate: Boolean = false,
+        locker: SmartRWLocker = SmartRWLocker(writeIsLocked = !skipStartInvalidate),
+        idGetter: (ObjectType) -> IdType,
+    ) : this(
+        crudRepo = crudRepo,
+        cache = RevisionedCache(storage = kvCache),
+        scope = scope,
+        skipStartInvalidate = skipStartInvalidate,
+        locker = locker,
+        idGetter = idGetter,
+    )
+
     init {
         if (!skipStartInvalidate) {
             scope.launchLoggingDropExceptions {

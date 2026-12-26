@@ -5,6 +5,7 @@ import dev.inmo.micro_utils.coroutines.withReadAcquire
 import dev.inmo.micro_utils.coroutines.withWriteLock
 import dev.inmo.micro_utils.repos.KeyValueRepo
 import dev.inmo.micro_utils.repos.ReadKeyValueRepo
+import dev.inmo.micro_utils.repos.cache.RevisionedCache
 import dev.inmo.micro_utils.repos.cache.util.actualizeAll
 import kotlinx.coroutines.yield
 
@@ -17,14 +18,10 @@ import kotlinx.coroutines.yield
  * @param load Reads a complete source map. [read] calls it outside the cache lock.
  */
 internal class FullCacheSnapshot<Key, Value>(
-    private val storage: KeyValueRepo<Key, Value>,
+    storage: KeyValueRepo<Key, Value>,
     private val locker: SmartRWLocker,
     private val load: suspend () -> Map<Key, Value>,
-) : KeyValueRepo<Key, Value> by storage {
-    /** A write invalidates any load started before it, even when the key count is unchanged. */
-    internal var revision = 0L
-        private set
-
+) : RevisionedCache<Key, Value>(storage = storage) {
     /** True only after a whole map has been installed successfully. Read under [locker]. */
     var loaded = false
         private set
@@ -44,30 +41,6 @@ internal class FullCacheSnapshot<Key, Value>(
 
     /** Ignore stale key membership after a failed removal or replacement. */
     override suspend fun contains(key: Key): Boolean = !failed && storage.contains(key = key)
-
-    /** Track assignments from writes, change notifications and individual cache misses. */
-    override suspend fun set(toSet: Map<Key, Value>) {
-        revision++
-        storage.set(toSet = toSet)
-    }
-
-    /** A deletion must also prevent an older load from restoring the removed keys. */
-    override suspend fun unset(toUnset: List<Key>) {
-        revision++
-        storage.unset(toUnset = toUnset)
-    }
-
-    /** Track value-based removals even when the cache contained no matching key yet. */
-    override suspend fun unsetWithValues(toUnset: List<Value>) {
-        revision++
-        storage.unsetWithValues(toUnset = toUnset)
-    }
-
-    /** Keep a complete cache complete when a successful source clear removes every entry. */
-    override suspend fun clear() {
-        revision++
-        storage.clear()
-    }
 
     /**
      * Install [entries] under the caller's write lock. Startup and source-wide writes already
